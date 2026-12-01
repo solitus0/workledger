@@ -320,3 +320,23 @@ func (c *Client) request(ctx context.Context, method, route string, query url.Va
 	}
 	return resp, nil
 }
+
+// ResolveIssueReference preserves the ID for fetching worklogs when Cloud search returns no key.
+func ResolveIssueReference(ctx context.Context, client interface {
+	GetIssue(context.Context, string, []string) (IssueBrief, error)
+}, issue IssueBrief) (issueKey string, issueRef string, err error) {
+	if issue.Key != "" {
+		return issue.Key, issue.Key, nil
+	}
+	if issue.ID == "" {
+		return "", "", errors.New("jira cloud search result is missing both issue key and issue id")
+	}
+	resolved, err := client.GetIssue(ctx, issue.ID, nil)
+	if err != nil {
+		return "", "", err
+	}
+	if resolved.Key == "" {
+		return "", "", fmt.Errorf("jira cloud issue lookup returned no key for issue id %s", issue.ID)
+	}
+	return resolved.Key, issue.ID, nil
+}

@@ -5,191 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/solitus0/workledger/internal/adapter/jiradatacenter"
 	"github.com/solitus0/workledger/internal/config"
-	"github.com/solitus0/workledger/internal/progress"
-	"github.com/solitus0/workledger/internal/reconcile/model"
 )
 
 func (s *Service) CreateJiraDataPullPlan(ctx context.Context, cfg config.EffectiveConfig, instanceName string, windowFrom, windowTo time.Time, options ...PlanOptions) (Plan, error) {
-	plan, err := s.buildJiraDataPullPlan(ctx, cfg, instanceName, windowFrom, windowTo, options...)
-	if err != nil {
-		return Plan{}, err
-	}
-	if err := s.normalizePullPlan(ctx, &plan); err != nil {
-		return Plan{}, err
-	}
-	if err := s.insertPlan(ctx, plan); err != nil {
-		return Plan{}, err
-	}
-	return plan, nil
-}
-
-func (s *Service) buildJiraDataPullPlan(ctx context.Context, cfg config.EffectiveConfig, instanceName string, windowFrom, windowTo time.Time, options ...PlanOptions) (Plan, error) {
-	opts := resolvePlanOptions(options)
-	instance, err := resolvePullJiraDataInstance(cfg, instanceName)
-	if err != nil {
-		return Plan{}, err
-	}
-	issuePrefixes, err := config.JiraDataIssuePrefixes(cfg, instance.name)
-	if err != nil {
-		return Plan{}, err
-	}
-	fingerprint, err := config.FingerprintEffective(cfg)
-	if err != nil {
-		return Plan{}, err
-	}
-	client := s.newJiraDataClient(instance.cfg)
-	opts.Reporter.Start(progress.Event{Phase: "fetching", Message: "plan reconcile jira-data-center pull"})
-	defer func() {
-		opts.Reporter.Finish(progress.Event{Phase: "finalizing", Message: "plan reconcile jira-data-center pull complete"})
-	}()
-	user, err := client.CurrentUser(ctx)
-	if err != nil {
-		return Plan{}, err
-	}
-	jql := fmt.Sprintf("worklogAuthor = currentUser() AND worklogDate >= \"%s\" AND worklogDate <= \"%s\"", windowFrom.Format("2006-01-02"), windowTo.Format("2006-01-02"))
-	issues, err := client.SearchIssues(ctx, jql, nil)
-	if err != nil {
-		return Plan{}, err
-	}
-
-	plan := Plan{
-		ID:                uuid.NewString(),
-		Direction:         "pull",
-		AdapterFamily:     "jira-data-center",
-		ConfigFingerprint: fingerprint,
-		WindowFromUTC:     windowFrom.UTC(),
-		WindowToUTC:       windowTo.UTC(),
-		CreatedAt:         s.now().UTC(),
-		PlanningStatus:    "ready",
-	}
-
-	exclusions, err := config.JiraExcludedIssuesForInstance(cfg, "jira-data-center", instance.name)
-	if err != nil {
-		return Plan{}, err
-	}
-	excluded := map[string]struct{}{}
-	for _, issue := range exclusions {
-		excluded[issue] = struct{}{}
-	}
-	if instance.cfg.Routing != nil {
-		for _, profile := range instance.cfg.Routing.Profiles {
-			for _, targetIssue := range profile.ReportingTargets {
-				excluded[targetIssue] = struct{}{}
-			}
-		}
-	}
-
-	grouped := map[string][]model.Row{}
-	findings := make([]PlanFinding, 0)
-	type pullResult struct {
-		issueKey string
-		valid    []model.Row
-		invalid  []model.InvalidRow
-		err      error
-	}
-	results := make(chan pullResult, len(issues))
-	var wg sync.WaitGroup
-	for _, issue := range issues {
-		issue := issue
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, ok := excluded[issue.Key]; ok {
-				results <- pullResult{}
-				return
-			}
-			if !matchesJiraPullIssuePrefixes(issue.Key, issuePrefixes) {
-				results <- pullResult{}
-				return
-			}
-			worklogItems, err := client.ListIssueWorklogs(ctx, issue.Key)
-			if err != nil {
-				results <- pullResult{err: fmt.Errorf("issue %s: %w", issue.Key, err)}
-				return
-			}
-			valid, invalid := jiradatacenter.NormalizeIssueWorklogs(issue.Key, worklogItems, user, windowFrom, windowTo)
-			results <- pullResult{issueKey: issue.Key, valid: valid, invalid: invalid}
-		}()
-	}
-	wg.Wait()
-	close(results)
-	fetched := 0
-	for result := range results {
-		if result.err != nil {
-			return Plan{}, result.err
-		}
-		if result.issueKey == "" {
-			continue
-		}
-		fetched++
-		grouped[result.issueKey] = append(grouped[result.issueKey], result.valid...)
-		for _, invalidRow := range result.invalid {
-			findings = append(findings, PlanFinding{
-				ID:           uuid.NewString(),
-				PlanID:       plan.ID,
-				SourceRowID:  invalidRow.SourceRowID,
-				ReasonCode:   invalidRow.ReasonCode,
-				ReasonDetail: invalidRow.ReasonDetail,
-				Payload:      invalidRow,
-			})
-		}
-	}
-	opts.Reporter.Event(progress.Event{Phase: "fetching", ScopeDone: fetched, ScopeTotal: len(issues), Message: "fetched jira-data-center issue worklogs"})
-
-	issueKeys := sortedKeys(grouped)
-	items := make([]PlanItem, 0, len(issueKeys))
-	for _, issueKey := range issueKeys {
-		remoteRows := sortRows(grouped[issueKey])
-		localRows, err := s.listLocalScope(ctx, issueKey, windowFrom, windowTo)
-		if err != nil {
-			return Plan{}, err
-		}
-		localPayload := localToRows(localRows)
-		item := newPlanItem(plan, issueKey, localPayload)
-		item.TargetAdapterInstance = instance.name
-		item.TargetIssue = issueKey
-		item.Payload = remoteRows
-		item.RemoteRowCount = len(remoteRows)
-		item.RemoteTotal = sumRows(remoteRows)
-		item.PlanStatus = "ready"
-		item.PlannedAction = "merge"
-		item.ComparisonStatus = "merge_needed"
-		item.ReasonCode = "remote_diff"
-		item.ReasonDetail = "Jira Data Center rows differ from the local ledger"
-		item.InspectionSummary = InspectionSummary{
-			LocalRowCount:          len(localPayload),
-			LocalTotalSeconds:      sumRows(localPayload),
-			RemoteRowCount:         len(remoteRows),
-			RemoteTotalSeconds:     sumRows(remoteRows),
-			SourceIssueKeys:        []string{issueKey},
-			PerSourceTotals:        map[string]int{issueKey: sumRows(remoteRows)},
-			ResolvedTargetInstance: instance.name,
-			ResolvedTargetIssue:    issueKey,
-		}
-		applyInspectionRowDiffSummary(&item, remoteRows, localPayload)
-		if rowsEqual(remoteRows, localPayload) {
-			item.PlanStatus = "skipped"
-			item.PlannedAction = "none"
-			item.ComparisonStatus = "match"
-			item.ReasonCode = "exact_match"
-			item.ReasonDetail = "Jira Data Center rows already match the local ledger"
-		}
-		item.DeliveryKey = buildDeliveryKey(item)
-		items = append(items, item)
-	}
-	plan.Items = items
-	plan.Findings = findings
-	plan.PlanningStatus = derivePlanningStatus(items, findings)
-	normalizePlanSummary(&plan)
-	opts.Reporter.Event(progress.Event{Phase: "finalizing", ScopeDone: len(items), ScopeTotal: len(items), Message: "built jira-data-center pull plan"})
-	return plan, nil
+	return s.createJiraPullPlan(ctx, cfg, ReconcileTarget{AdapterFamily: "jira-data-center", Instance: instanceName}, windowFrom, windowTo, options...)
 }
 
 func (s *Service) ReconcileJiraDataPushPlan(ctx context.Context, cfg config.EffectiveConfig, routeProfile string, windowFrom, windowTo time.Time, onlyDeleted bool, options ...PlanOptions) (ReconcileResult, error) {
@@ -293,19 +116,6 @@ func classifyJiraDataFetchFailure(err error) jiraFetchFailure {
 	return jiraFetchFailure{reasonCode: "unexpected_error", reasonDetail: err.Error()}
 }
 
-type resolvedJiraPullInstance struct {
-	name string
-	cfg  config.JiraDataCenterInstance
-}
-
-func resolvePullJiraDataInstance(cfg config.EffectiveConfig, instanceName string) (resolvedJiraPullInstance, error) {
-	name, item, err := config.ResolveJiraDataInstance(cfg, instanceName)
-	if err != nil {
-		return resolvedJiraPullInstance{}, err
-	}
-	return resolvedJiraPullInstance{name: name, cfg: item}, nil
-}
-
 func requireJiraDataInstance(cfg config.EffectiveConfig, instanceName string) (config.JiraDataCenterInstance, error) {
 	_, resolved, err := config.ResolveJiraDataInstance(cfg, instanceName)
 	if err != nil {
@@ -390,18 +200,6 @@ func filterJiraWorklogsByUserAndWindow(items []jiradatacenter.Worklog, user jira
 		}
 	}
 	return filtered
-}
-
-func matchesJiraPullIssuePrefixes(issueKey string, issuePrefixes []string) bool {
-	if len(issuePrefixes) == 0 {
-		return false
-	}
-	for _, prefix := range issuePrefixes {
-		if strings.HasPrefix(issueKey, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 func hasForeignJiraWorklogs(items []jiradatacenter.Worklog, user jiradatacenter.User, from, to time.Time) bool {

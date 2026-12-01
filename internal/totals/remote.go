@@ -590,7 +590,7 @@ func fetchJiraCloudIssueRowsConcurrently(ctx context.Context, client jiraCloudCl
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			issueKey, issueRef, err := resolveJiraCloudIssueReference(ctx, client, issue)
+			issueKey, issueRef, err := jiracloudadapter.ResolveIssueReference(ctx, client, issue)
 			if err != nil {
 				results <- issueResult{err: err}
 				return
@@ -634,23 +634,6 @@ func fetchJiraCloudIssueRowsConcurrently(ctx context.Context, client jiraCloudCl
 
 func totalsJQL(windowFrom, windowTo time.Time) string {
 	return fmt.Sprintf("worklogAuthor = currentUser() AND worklogDate >= \"%s\" AND worklogDate <= \"%s\"", windowFrom.Format("2006-01-02"), windowTo.Format("2006-01-02"))
-}
-
-func resolveJiraCloudIssueReference(ctx context.Context, client jiraCloudClient, issue jiracloudadapter.IssueBrief) (issueKey string, issueRef string, err error) {
-	if issue.Key != "" {
-		return issue.Key, issue.Key, nil
-	}
-	if issue.ID == "" {
-		return "", "", errors.New("jira cloud search result is missing both issue key and issue id")
-	}
-	resolved, err := client.GetIssue(ctx, issue.ID, nil)
-	if err != nil {
-		return "", "", err
-	}
-	if resolved.Key == "" {
-		return "", "", fmt.Errorf("jira cloud issue lookup returned no key for issue id %s", issue.ID)
-	}
-	return resolved.Key, issue.ID, nil
 }
 
 func toExactSet(values []string) map[string]struct{} {

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/solitus0/workledger/internal/adapter/jiradatacenter"
 	"github.com/solitus0/workledger/internal/config"
 	"github.com/solitus0/workledger/internal/reconcile/model"
 )
@@ -41,20 +42,25 @@ type jiraFetchFailure struct {
 	reasonDetail string
 }
 
-type jiraPushClient[Issue, User, Worklog any] interface {
-	SearchIssues(context.Context, string, []string) ([]Issue, error)
-	CurrentUser(context.Context) (User, error)
-	ListIssueWorklogs(context.Context, string) ([]Worklog, error)
+type jiraWorklogReader interface {
+	SearchIssues(context.Context, string, []string) ([]jiradatacenter.IssueBrief, error)
+	CurrentUser(context.Context) (jiradatacenter.User, error)
+	ListIssueWorklogs(context.Context, string) ([]jiradatacenter.Worklog, error)
 }
 
-func newJiraPushInstance[Issue, User, Worklog any](
-	client jiraPushClient[Issue, User, Worklog],
-	resolveKey func(context.Context, Issue) (string, error),
+func newJiraPushInstance(
+	client jiraWorklogReader,
+	resolveKey func(context.Context, jiradatacenter.IssueBrief) (string, error),
 	classify func(error) jiraFetchFailure,
-	observe func(jiraScopeRequest, []Worklog, User, time.Time, time.Time) jiraFetchedScope,
+	observe func(jiraScopeRequest, []jiradatacenter.Worklog, jiradatacenter.User, time.Time, time.Time) jiraFetchedScope,
 ) jiraPushInstance {
 	return jiraPushInstance{
 		discover: func(ctx context.Context, jql string) ([]string, *jiraFetchFailure, error) {
+			release, err := reservePlanningRead(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			defer release()
 			issues, err := client.SearchIssues(ctx, jql, nil)
 			if err != nil {
 				failure := classify(err)
@@ -72,6 +78,11 @@ func newJiraPushInstance[Issue, User, Worklog any](
 		},
 		inspect: func(ctx context.Context, requests []jiraScopeRequest, from, to time.Time) map[string]jiraFetchedScope {
 			fetched := make(map[string]jiraFetchedScope, len(requests))
+			release, err := reservePlanningRead(ctx)
+			if err != nil {
+				return fetched
+			}
+			defer release()
 			user, err := client.CurrentUser(ctx)
 			if err != nil {
 				failure := classify(err)
@@ -143,13 +154,12 @@ func (adapter jiraPushAdapter) fetchScopes(ctx context.Context, requests []jiraS
 		instances[name] = instance
 	}
 
-	const concurrentInstances = 4
 	fetched := make(map[string]jiraFetchedScope, len(requests))
-	for start := 0; start < len(names); start += concurrentInstances {
+	for start := 0; start < len(names); start += planningReadLimit {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		batch := names[start:min(start+concurrentInstances, len(names))]
+		batch := names[start:min(start+planningReadLimit, len(names))]
 		results := make(chan map[string]jiraFetchedScope, len(batch))
 		var group sync.WaitGroup
 		for _, name := range batch {

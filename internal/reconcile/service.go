@@ -728,49 +728,27 @@ func (s *Service) CreateMultiPullPlan(ctx context.Context, cfg config.EffectiveC
 	targets := uniqueReconcileTargets(scope.Targets)
 	plans := make([]Plan, 0, len(targets))
 	for _, target := range targets {
+		var plan Plan
+		var err error
 		switch target.AdapterFamily {
 		case "clockify":
-			plan, err := s.buildClockifyPullPlan(ctx, cfg, windowFrom, windowTo, options...)
-			if err != nil {
-				failure, ok := classifyPullPlanFailure(err)
-				if !ok {
-					return Plan{}, err
-				}
-				plan, err = s.buildCheckFailedPullPlan(cfg, target.AdapterFamily, target.Instance, windowFrom, windowTo, failure)
-				if err != nil {
-					return Plan{}, err
-				}
-			}
-			plans = append(plans, plan)
-		case "jira-cloud":
-			plan, err := s.buildJiraCloudPullPlan(ctx, cfg, target.Instance, windowFrom, windowTo, options...)
-			if err != nil {
-				failure, ok := classifyPullPlanFailure(err)
-				if !ok {
-					return Plan{}, err
-				}
-				plan, err = s.buildCheckFailedPullPlan(cfg, target.AdapterFamily, target.Instance, windowFrom, windowTo, failure)
-				if err != nil {
-					return Plan{}, err
-				}
-			}
-			plans = append(plans, plan)
-		case "jira-data-center":
-			plan, err := s.buildJiraDataPullPlan(ctx, cfg, target.Instance, windowFrom, windowTo, options...)
-			if err != nil {
-				failure, ok := classifyPullPlanFailure(err)
-				if !ok {
-					return Plan{}, err
-				}
-				plan, err = s.buildCheckFailedPullPlan(cfg, target.AdapterFamily, target.Instance, windowFrom, windowTo, failure)
-				if err != nil {
-					return Plan{}, err
-				}
-			}
-			plans = append(plans, plan)
+			plan, err = s.buildClockifyPullPlan(ctx, cfg, windowFrom, windowTo, options...)
+		case "jira-cloud", "jira-data-center":
+			plan, err = s.buildJiraPullPlan(ctx, cfg, target, windowFrom, windowTo, options...)
 		default:
 			return Plan{}, fmt.Errorf("unsupported adapter family %q", target.AdapterFamily)
 		}
+		if err != nil {
+			failure, ok := classifyPullPlanFailure(err)
+			if !ok {
+				return Plan{}, err
+			}
+			plan, err = s.buildCheckFailedPullPlan(cfg, target.AdapterFamily, target.Instance, windowFrom, windowTo, failure)
+			if err != nil {
+				return Plan{}, err
+			}
+		}
+		plans = append(plans, plan)
 	}
 	if len(plans) == 1 {
 		fingerprint, err := config.FingerprintEffective(cfg)
@@ -1427,19 +1405,11 @@ func (s *Service) buildClockifyPushPlan(ctx context.Context, cfg config.Effectiv
 		opts.Reporter.Finish(progress.Event{Phase: "finalizing", Message: "plan reconcile clockify push complete"})
 	}()
 
-	client := s.newClockifyClient(*clockifyCfg)
-	entries, err := client.ListUserTimeEntries(ctx, clockifyCfg.WorkspaceID, clockifyCfg.UserID, windowFrom, windowTo)
+	remote, err := s.readClockifyPlanInputs(ctx, *clockifyCfg, windowFrom, windowTo, true)
 	if err != nil {
 		return Plan{}, err
 	}
-	tagsByID, err := client.ListTags(ctx, clockifyCfg.WorkspaceID)
-	if err != nil {
-		return Plan{}, err
-	}
-	projects, err := client.ListProjects(ctx, clockifyCfg.WorkspaceID)
-	if err != nil {
-		return Plan{}, err
-	}
+	entries, tagsByID, projects := remote.entries, remote.tags, remote.projects
 
 	localRows, err := s.listActiveWindow(windowFrom, windowTo)
 	if err != nil {
