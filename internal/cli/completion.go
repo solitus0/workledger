@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -25,7 +27,7 @@ func (a *app) newCompletionCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "completion",
 		Short: "Generate a shell completion script",
-		Long:  "Generate a Workledger completion script for Bash, Zsh, or Fish.",
+		Long:  "Generate a Workledger completion script for Bash, Zsh, Fish, or PowerShell.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
@@ -36,6 +38,7 @@ func (a *app) newCompletionCommand() *cobra.Command {
 	cmd.AddCommand(a.newShellCompletionCommand("bash"))
 	cmd.AddCommand(a.newShellCompletionCommand("zsh"))
 	cmd.AddCommand(a.newShellCompletionCommand("fish"))
+	cmd.AddCommand(a.newShellCompletionCommand("powershell"))
 	return cmd
 }
 
@@ -45,20 +48,33 @@ func (a *app) newShellCompletionCommand(shell string) *cobra.Command {
 		Short: "Generate the completion script for " + shell,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			root := cmd.Root()
-			out := cmd.OutOrStdout()
-			switch shell {
-			case "bash":
-				return root.GenBashCompletionV2(out, true)
-			case "zsh":
-				return root.GenZshCompletion(out)
-			case "fish":
-				return root.GenFishCompletion(out, true)
-			default:
-				return fmt.Errorf("unsupported completion shell %q", shell)
+			jsonSelected, _ := cmd.Flags().GetBool("json")
+			requested, _ := cmd.Flags().GetString("output")
+			if !jsonSelected && requested != "json" {
+				return writeCompletion(cmd.Root(), shell, cmd.OutOrStdout())
 			}
+			var script bytes.Buffer
+			if err := writeCompletion(cmd.Root(), shell, &script); err != nil {
+				return err
+			}
+			return a.writeJSON(map[string]string{"shell": shell, "script": script.String()})
 		},
 		ValidArgsFunction: cobra.NoFileCompletions,
+	}
+}
+
+func writeCompletion(root *cobra.Command, shell string, out io.Writer) error {
+	switch shell {
+	case "bash":
+		return root.GenBashCompletionV2(out, true)
+	case "zsh":
+		return root.GenZshCompletion(out)
+	case "powershell":
+		return root.GenPowerShellCompletionWithDesc(out)
+	case "fish":
+		return root.GenFishCompletion(out, true)
+	default:
+		return fmt.Errorf("unsupported completion shell %q", shell)
 	}
 }
 
@@ -66,6 +82,7 @@ func (a *app) configureCompletions(root *cobra.Command) {
 	outputModes := []completionCandidate{
 		{value: "table", description: "Human-readable table output"},
 		{value: "json", description: "Machine-readable JSON output"},
+		{value: "plain", description: "Headerless records"},
 	}
 	mustRegisterFlagCompletion(root, "output", fixedCompletion(outputModes...))
 

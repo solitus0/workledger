@@ -126,7 +126,7 @@ func defaultDependencies(theme Theme) dependencies {
 		checkWritable:     sqlitestore.CheckWritable,
 		writeClipboard:    clipboard.WriteText,
 		now:               time.Now,
-		noColor:           os.Getenv("NO_COLOR") != "",
+		noColor:           theme.NoColor || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb",
 		waitForBackground: true,
 		theme:             theme,
 	}

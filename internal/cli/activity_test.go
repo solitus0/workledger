@@ -47,7 +47,7 @@ func TestCLIActivityPersistsSilentlyAndRedactsFreeText(t *testing.T) {
 	}
 }
 
-func TestCLIActivityRecordsValidationFailureAndListExcludesItself(t *testing.T) {
+func TestCLIActivityListDoesNotRecordValidationFailure(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	if result := runCLI(t, "init", "--output", "json"); result.code != 0 {
 		t.Fatalf("init: %+v", result)
@@ -63,78 +63,27 @@ func TestCLIActivityRecordsValidationFailureAndListExcludesItself(t *testing.T) 
 	if strings.Contains(listed.stdout, `"state": "running"`) {
 		t.Fatalf("list exposed its own running entry: %s", listed.stdout)
 	}
-	if !strings.Contains(listed.stdout, `"operation": "activity.list"`) || !strings.Contains(listed.stdout, `"state": "failed"`) {
-		t.Fatalf("validation failure missing: %s", listed.stdout)
+	if strings.Contains(listed.stdout, `"operation": "activity.list"`) {
+		t.Fatalf("read-only activity command recorded itself: %s", listed.stdout)
 	}
 }
 
-func TestCLIActivityRecordsCreatedWithinSelector(t *testing.T) {
+func TestCLIActivityOmitsVersionAndPreviews(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if result := runCLI(t, "init", "--output", "json"); result.code != 0 {
-		t.Fatalf("init: %+v", result)
-	}
-	deleted := runCLI(t, "worklogs", "delete", "--created-within", "15m", "--dry", "--output", "json")
-	if deleted.code != 0 {
-		t.Fatalf("delete preview: %+v", deleted)
-	}
-	listed := runCLI(t, "activity", "list", "--source", "cli", "--output", "json")
-	if listed.code != 0 {
-		t.Fatalf("activity list: %+v", listed)
-	}
-	var payload struct {
-		Items []struct {
-			Operation  string            `json:"operation"`
-			Attributes map[string]string `json:"attributes"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal([]byte(listed.stdout), &payload); err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range payload.Items {
-		if item.Operation == "worklogs.delete" && item.Attributes["created-within"] == "15m" && item.Attributes["dry"] == "true" {
-			return
+	for _, args := range [][]string{
+		{"init"}, {"version"}, {"worklogs", "delete", "--created-within", "15m", "--preview"},
+		{"trash", "delete", "--scope", "local", "--preview"}, {"trash", "clear", "--preview"},
+	} {
+		result := runCLI(t, append(args, "--json")...)
+		if result.code != 0 {
+			t.Fatalf("%v: %+v", args, result)
 		}
 	}
-	t.Fatalf("created-within activity missing: %+v", payload.Items)
-}
-
-func TestCLIActivityRecordsPermanentTrashOperations(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if result := runCLI(t, "init", "--output", "json"); result.code != 0 {
-		t.Fatalf("init: %+v", result)
-	}
-	deleted := runCLI(t, "trash", "delete", "--scope", "local", "--trashed-within", "15m", "--dry", "--output", "json")
-	if deleted.code != 0 {
-		t.Fatalf("delete preview: %+v", deleted)
-	}
-	cleared := runCLI(t, "trash", "clear", "--dry", "--output", "json")
-	if cleared.code != 0 {
-		t.Fatalf("clear preview: %+v", cleared)
-	}
-	listed := runCLI(t, "activity", "list", "--source", "cli", "--output", "json")
-	if listed.code != 0 {
-		t.Fatalf("activity list: %+v", listed)
-	}
-	var payload struct {
-		Items []struct {
-			Operation  string            `json:"operation"`
-			Attributes map[string]string `json:"attributes"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal([]byte(listed.stdout), &payload); err != nil {
-		t.Fatal(err)
-	}
-	foundDelete, foundClear := false, false
-	for _, item := range payload.Items {
-		switch item.Operation {
-		case "trash.delete":
-			foundDelete = item.Attributes["scope"] == "local" && item.Attributes["trashed-within"] == "15m" && item.Attributes["dry"] == "true"
-		case "trash.clear":
-			foundClear = item.Attributes["dry"] == "true"
-		}
-	}
-	if !foundDelete || !foundClear {
-		t.Fatalf("missing permanent trash activity: %+v", payload.Items)
+	result := runCLI(t, "activity", "list", "--json")
+	payload := decodeJSONMap(t, []byte(result.stdout))
+	items := payload["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["operation"] != "init" {
+		t.Fatalf("preview/read entries leaked into activity history: %s", result.stdout)
 	}
 }
 

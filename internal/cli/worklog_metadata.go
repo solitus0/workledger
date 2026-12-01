@@ -4,13 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/solitus0/workledger/internal/config"
 	"github.com/solitus0/workledger/internal/worklogs"
 )
 
@@ -50,7 +48,7 @@ func (flags worklogMetadataFlags) read(cmd *cobra.Command) (*worklogs.Metadata, 
 		var raw []byte
 		var err error
 		if flags.file == "-" {
-			raw, err = io.ReadAll(cmd.InOrStdin())
+			raw, err = readPayload(cmd.Context(), cmd.InOrStdin())
 		} else {
 			raw, err = os.ReadFile(flags.file)
 		}
@@ -67,9 +65,7 @@ func (flags worklogMetadataFlags) read(cmd *cobra.Command) (*worklogs.Metadata, 
 }
 
 func (a *app) worklogMetadataInputError(mode string, err error) error {
-	return a.reportDiagnostic(mode, commandDiagnostic{
-		Code: "validation_error", ExitCode: 2, Message: err.Error(),
-	})
+	return a.payloadError(mode, err)
 }
 
 func (a *app) setWorklogMetadataFlagErrors(cmd *cobra.Command) {
@@ -87,11 +83,11 @@ func (a *app) setWorklogMetadataFlagErrors(cmd *cobra.Command) {
 		if flag != nil {
 			switch flag.Name {
 			case "metadata", "metadata-file", "clear-metadata", "metadata-path", "metadata-value":
-				mode := config.DetectOutputMode(diagnosticOutputFlag(a.args))
+				mode := a.defaultOutputMode(diagnosticOutputFlag(a.args))
 				return a.worklogMetadataInputError(mode, fmt.Errorf("--%s %s", flag.Name, problem))
 			}
 		}
-		return err
+		return a.flagError(cmd, err)
 	})
 }
 

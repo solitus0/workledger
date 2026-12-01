@@ -120,8 +120,8 @@ type trashWriteQueryer interface {
 }
 
 func (s *Service) ListTrash(cfg config.EffectiveConfig, filters TrashFilters) ([]TrashRecord, EffectiveFilters, error) {
-	if !hasListTimeSelector(filters.ListFilters) {
-		return nil, EffectiveFilters{}, ValidationError{Issues: []ValidationIssue{{Field: "date", Message: "workledger trash list requires at least one time selector"}}}
+	if !hasListTimeSelector(filters.ListFilters) && !filters.WeekOffsetSet {
+		filters.Today = true
 	}
 
 	if err := validateTrashScope(filters.StorageScope); err != nil {
@@ -137,10 +137,6 @@ func (s *Service) ListTrash(cfg config.EffectiveConfig, filters TrashFilters) ([
 }
 
 func (s *Service) SearchTrash(cfg config.EffectiveConfig, input TrashSearchInput) ([]TrashRecord, EffectiveFilters, string, error) {
-	if !hasListTimeSelector(input.ListFilters) {
-		return nil, EffectiveFilters{}, "", ValidationError{Issues: []ValidationIssue{{Field: "date", Message: "workledger trash search requires at least one time selector"}}}
-	}
-
 	if err := validateTrashScope(input.StorageScope); err != nil {
 		return nil, EffectiveFilters{}, "", err
 	}

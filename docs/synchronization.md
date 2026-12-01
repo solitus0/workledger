@@ -10,12 +10,12 @@ To populate the local issue catalog from Jira assignments, use [`workledger issu
 
 ## First import
 
-After configuring adapters and successfully checking `workledger status`, pull the complete date window that your first push will cover. To preserve all history, begin at the earliest remote worklog date you need to retain.
+After configuring adapters and successfully running `workledger status check`, pull the complete date window that your first push will cover. To preserve all history, begin at the earliest remote worklog date you need to retain.
 
 Replace the date and plan-ID placeholders below with your actual values:
 
 ```sh
-workledger plan reconcile --pull --from <start-date> --to <end-date>
+workledger plan pull --from <start-date> --to <end-date>
 workledger plan show <pull-plan-id>
 workledger plan apply <pull-plan-id>
 ```
@@ -34,7 +34,7 @@ workledger totals --instance clockify --today
 workledger totals --adapter jira-cloud --instance main --current-week
 ```
 
-When comparing all configured targets, the output includes failed instances alongside successful totals. In table and JSON output, failed Jira Cloud requests show the HTTP status and a short diagnostic when available. For authentication failures, see [Troubleshooting](troubleshooting.md).
+When comparing all configured targets, the output includes failed instances alongside successful totals. Mixed comparisons exit `6`. Stderr reports the failed targets with the HTTP status and a short diagnostic when available. For authentication failures, see [Troubleshooting](troubleshooting.md).
 
 Totals are comparison data, not proof that every entry matches or that a plan has been applied. Use reconcile and review to inspect changes at worklog scope.
 
@@ -43,23 +43,23 @@ Totals are comparison data, not proof that every entry matches or that a plan ha
 Once the initial pull covers the intended push window:
 
 ```sh
-workledger plan reconcile --push --from <start-date> --to <end-date>
+workledger plan push --from <start-date> --to <end-date>
 workledger plan show <push-plan-id>
-workledger plan apply <push-plan-id>
+workledger plan apply <push-plan-id> --confirm <push-plan-id>
 ```
 
 For this first push, use exactly the date bounds successfully pulled and applied above. Use shortcuts such as `--current-week` after confirming that the complete resulting window has been imported from every intended source.
 
-Confirm the direction, inclusive local dates, target instances, route profiles, and entries to create, update, or delete (cleanup) before applying. Unassigned local work counts toward your local day but is skipped by push; [assign an issue](usage.md#work-before-an-issue-exists) when appropriate.
+Confirm the direction, inclusive local dates, target instances, route profiles, and entries to create, update, or delete (cleanup) before applying. A push that can delete remote work requires its exact plan ID in `--confirm`. If new or changed remote rows would be deleted, prepare and review a fresh plan. A create-only scope skips identical rows already delivered and refuses unrelated remote rows. Unassigned local work counts toward your local day but is skipped by push; [assign an issue](usage.md#work-before-an-issue-exists) when appropriate.
 
 ## Handle partial results
 
-Read the actual per-scope result after apply. Completed scopes may remain successful when other scopes fail. Do not assume a nonzero exit means nothing changed.
+Read the actual per-scope result after apply. Completed scopes may remain successful when other scopes fail. Interrupted runs can leave committed results. Plain output streams successful scope rows as they complete, with columns for item ID, adapter family, instance, scope, and execution state.
 
 Retry eligible failed scopes after resolving their errors:
 
 ```sh
-workledger plan retry <plan-id> --only failed
+workledger plan retry <plan-id> --only failed --confirm <plan-id>
 ```
 
 Uncertain outcomes require reconciliation before further execution; inspect the saved plan and its errors instead of blindly repeating a remote mutation. Use `workledger plan retry --help` for supported retry scopes. A stale plan or changed configuration can require a fresh reconcile.

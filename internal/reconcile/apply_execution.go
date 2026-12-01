@@ -33,6 +33,7 @@ type pushGroupResult struct {
 }
 
 type pushExecutionOutcome struct {
+	preconditionFailed bool
 	item               PlanItem
 	executed           bool
 	failed             bool
@@ -98,7 +99,7 @@ func planItemScopeLabel(item PlanItem) string {
 	return item.IssueKey
 }
 
-func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.EffectiveConfig, retryScope string, items []PlanItem, allReadyItems []PlanItem, initialScopeDone, initialWorkDone, scopeTotal, workTotal int, reporter progress.Reporter) (pushExecutionSummary, error) {
+func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.EffectiveConfig, retryScope string, items []PlanItem, allReadyItems []PlanItem, initialScopeDone, initialWorkDone, scopeTotal, workTotal int, opts ApplyOptions) (pushExecutionSummary, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	selectedGroups := groupPushExecutionItems(items)
@@ -117,14 +118,8 @@ func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.Effecti
 	sort.SliceStable(groups, func(i, j int) bool {
 		return groups[i].items[0].TargetAdapterFamily != "clockify" && groups[j].items[0].TargetAdapterFamily == "clockify"
 	})
-	var clockifyItems []PlanItem
-	for _, group := range groups {
-		if len(group.items) > 0 && group.items[0].TargetAdapterFamily == "clockify" && sourceErrors[group.key] == nil && retryScope != "uncertain" {
-			clockifyItems = append(clockifyItems, group.items...)
-		}
-	}
 	prepareClockify := sync.OnceValues(func() (*clockifyPushDeps, error) {
-		return s.prepareClockifyPushDeps(ctx, cfg, clockifyItems)
+		return s.prepareClockifyPushDeps(ctx, cfg)
 	})
 
 	jobs := make(chan pushExecutionGroup)
@@ -140,7 +135,7 @@ func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.Effecti
 				if err := itemCtx.Err(); err != nil {
 					continue
 				}
-				if retryScope != "" && len(group.items) < len(fullGroupByKey[group.key]) {
+				if len(group.items) < len(fullGroupByKey[group.key]) {
 					outcomes, err := s.resolvePartialPushRetryGroup(itemCtx, cfg, group.items, fullGroupByKey[group.key])
 					if err != nil {
 						outcomes = preparationFailureOutcomes(group.items, err, retryScope)
@@ -179,12 +174,12 @@ func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.Effecti
 					var deps *clockifyPushDeps
 					var err error
 					if retryScope == "uncertain" {
-						deps, err = s.prepareClockifyPushDeps(itemCtx, cfg, group.items)
+						deps, err = s.prepareClockifyPushDeps(itemCtx, cfg)
 					} else {
 						deps, err = prepareClockify()
 					}
 					if err == nil {
-						err = deps.tagErrors[group.items[0].TargetIssue]
+						err = deps.checkTagEligibility(group.items)
 					}
 					if itemCtx.Err() != nil {
 						continue
@@ -239,7 +234,7 @@ func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.Effecti
 			cancel()
 		}
 		for _, outcome := range groupResult.outcomes {
-			if err := s.recordPushExecutionOutcome(&summary, outcome, reporter, scopeTotal, workTotal); err != nil {
+			if err := s.recordPushExecutionOutcome(&summary, outcome, opts, scopeTotal, workTotal); err != nil {
 				fatalErr = errors.Join(fatalErr, err)
 				cancel()
 			}
@@ -259,12 +254,12 @@ func preparationFailureOutcomes(items []PlanItem, err error, retryScope string) 
 	outcomes := make([]pushExecutionOutcome, 0, len(items))
 	for _, item := range items {
 		message := sharedPushScopeLabel(item) + " preparation failed: " + err.Error()
-		outcomes = append(outcomes, pushExecutionOutcome{item: item, failed: true, finalState: state, attemptMessage: message, applyMessage: message})
+		outcomes = append(outcomes, pushExecutionOutcome{item: item, failed: true, preconditionFailed: errors.Is(err, ErrPrecondition), finalState: state, attemptMessage: message, applyMessage: message})
 	}
 	return outcomes
 }
 
-func (s *Service) recordPushExecutionOutcome(summary *pushExecutionSummary, outcome pushExecutionOutcome, reporter progress.Reporter, scopeTotal, workTotal int) error {
+func (s *Service) recordPushExecutionOutcome(summary *pushExecutionSummary, outcome pushExecutionOutcome, opts ApplyOptions, scopeTotal, workTotal int) error {
 	persistErr := s.recordDeliveryAttempt(outcome.item.PlanID, outcome.item.ID, outcome.finalState, outcome.attemptMessage)
 	if persistErr != nil {
 		outcome.warnings = append(outcome.warnings, "could not save execution result: "+persistErr.Error())
@@ -276,7 +271,8 @@ func (s *Service) recordPushExecutionOutcome(summary *pushExecutionSummary, outc
 		summary.failedCount++
 	}
 	summary.trashArchivedCount += outcome.trashArchivedCount
-	summary.scopeResults = append(summary.scopeResults, ApplyScopeResult{
+	scopeResult := ApplyScopeResult{
+		PreconditionFailed: outcome.preconditionFailed,
 		PlanItemID:         outcome.item.ID,
 		ScopeLabel:         planItemScopeLabel(outcome.item),
 		AdapterFamily:      outcome.item.TargetAdapterFamily,
@@ -287,10 +283,14 @@ func (s *Service) recordPushExecutionOutcome(summary *pushExecutionSummary, outc
 		PlannedAction:      outcome.item.PlannedAction,
 		TrashArchivedCount: outcome.trashArchivedCount,
 		Warnings:           append([]string(nil), outcome.warnings...),
-	})
+	}
+	summary.scopeResults = append(summary.scopeResults, scopeResult)
+	if opts.OnScope != nil && persistErr == nil {
+		persistErr = errors.Join(persistErr, opts.OnScope(scopeResult))
+	}
 	summary.scopeDone++
 	summary.workDone += outcome.workDone
-	reporter.Event(progress.Event{
+	opts.Reporter.Event(progress.Event{
 		Phase:         "applying",
 		ScopeLabel:    planItemScopeLabel(outcome.item),
 		PlannedAction: outcome.item.PlannedAction,
@@ -375,13 +375,14 @@ func (s *Service) performPushGroup(ctx context.Context, cfg config.EffectiveConf
 		}
 	}
 
-	pushResult, err := s.applyPushItem(ctx, cfg, merged)
+	pushResult, err := s.applyPushItem(ctx, cfg, merged, items)
 	if err != nil {
 		finalState := pushFailureState(err, retryScope)
 		return buildPushGroupOutcomes(items, pushExecutionOutcome{
 			item:               merged,
 			failed:             true,
 			finalState:         finalState,
+			preconditionFailed: errors.Is(err, ErrPrecondition),
 			attemptMessage:     err.Error(),
 			applyMessage:       err.Error(),
 			trashArchivedCount: pushResult.trashArchivedCount,
@@ -410,8 +411,12 @@ func (s *Service) resolvePartialPushRetryGroup(ctx context.Context, cfg config.E
 
 func mergePushGroupItem(items []PlanItem) PlanItem {
 	merged := items[0]
+	merged.InspectionSummary.DeleteRows = nil
 	payload := make([]model.Row, 0)
+	createOnly := true
 	for _, item := range items {
+		createOnly = createOnly && item.PlannedAction == "create"
+		merged.InspectionSummary.DeleteRows = append(merged.InspectionSummary.DeleteRows, item.InspectionSummary.DeleteRows...)
 		if item.PlannedAction == "delete" {
 			continue
 		}
@@ -420,6 +425,8 @@ func mergePushGroupItem(items []PlanItem) PlanItem {
 	merged.Payload = sortRows(payload)
 	if len(merged.Payload) == 0 {
 		merged.PlannedAction = "delete"
+	} else if createOnly {
+		merged.PlannedAction = "create"
 	} else {
 		merged.PlannedAction = "replace"
 	}
@@ -591,10 +598,11 @@ func (s *Service) performPushItem(ctx context.Context, cfg config.EffectiveConfi
 		}
 	}
 
-	pushResult, err := s.applyPushItem(ctx, cfg, item)
+	pushResult, err := s.applyPushItem(ctx, cfg, item, []PlanItem{item})
 	if err != nil {
 		outcome.failed = true
 		outcome.finalState = pushFailureState(err, retryScope)
+		outcome.preconditionFailed = errors.Is(err, ErrPrecondition)
 		outcome.attemptMessage = err.Error()
 		outcome.applyMessage = err.Error()
 		outcome.trashArchivedCount = pushResult.trashArchivedCount

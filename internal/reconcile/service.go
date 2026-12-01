@@ -25,6 +25,7 @@ import (
 )
 
 var ErrPlanNotFound = errors.New("saved plan not found")
+var ErrPrecondition = errors.New("plan precondition failed")
 
 type ValidationError struct {
 	Message string
@@ -150,6 +151,7 @@ type InspectionSummary struct {
 	MatchedRowCount          int                 `json:"matched_row_count"`
 	CreateRowCount           int                 `json:"create_row_count"`
 	DeleteRowCount           int                 `json:"delete_row_count"`
+	DeleteRows               []model.Row         `json:"delete_rows,omitempty"`
 	RequiresTagCreate        bool                `json:"requires_tag_create,omitempty"`
 	SourceIssueKeys          []string            `json:"source_issue_keys,omitempty"`
 	PerSourceTotals          map[string]int      `json:"per_source_totals,omitempty"`
@@ -210,6 +212,7 @@ type ApplyResult struct {
 }
 
 type ApplyScopeResult struct {
+	PreconditionFailed bool
 	PlanItemID         string
 	ScopeLabel         string
 	AdapterFamily      string
@@ -1858,7 +1861,7 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 		return ApplyResult{}, err
 	}
 	if fingerprint != plan.ConfigFingerprint {
-		return ApplyResult{}, fmt.Errorf("saved plan config fingerprint does not match current config; run 'workledger plan reconcile' to generate a new plan")
+		return ApplyResult{}, fmt.Errorf("saved plan config fingerprint does not match current config; prepare a new plan: %w", ErrPrecondition)
 	}
 
 	ready := make([]PlanItem, 0)
@@ -1872,9 +1875,9 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 	}
 	if len(ready) == 0 {
 		if retryScope != "" {
-			return ApplyResult{}, fmt.Errorf("saved plan has no %s ready scopes", retryScope)
+			return ApplyResult{}, fmt.Errorf("saved plan has no %s ready scopes: %w", retryScope, ErrPrecondition)
 		}
-		return ApplyResult{}, fmt.Errorf("saved plan has no unapplied ready scopes")
+		return ApplyResult{}, fmt.Errorf("saved plan has no unapplied ready scopes: %w", ErrPrecondition)
 	}
 	// Validate the complete execution set before attempts or mutations begin.
 	selectedPushGroups := map[string]bool{}
@@ -1947,7 +1950,7 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 		if outcome.failed {
 			state = "failed"
 		}
-		result.ScopeResults = append(result.ScopeResults, ApplyScopeResult{
+		scopeResult := ApplyScopeResult{
 			PlanItemID:         item.ID,
 			ScopeLabel:         planItemScopeLabel(item),
 			AdapterFamily:      item.TargetAdapterFamily,
@@ -1958,7 +1961,13 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 			PlannedAction:      item.PlannedAction,
 			TrashArchivedCount: outcome.trashArchivedCount,
 			Warnings:           append([]string(nil), outcome.warnings...),
-		})
+		}
+		result.ScopeResults = append(result.ScopeResults, scopeResult)
+		if opts.OnScope != nil {
+			if err := opts.OnScope(scopeResult); err != nil {
+				return result, err
+			}
+		}
 		opts.Reporter.Event(progress.Event{
 			Phase:         "applying",
 			ScopeLabel:    planItemScopeLabel(item),
@@ -1972,7 +1981,7 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 		})
 	}
 	if len(pushItems) > 0 {
-		pushResult, err := s.executeSavedPushGroups(ctx, cfg, retryScope, pushItems, allReadyPushItems, scopeDone, workDone, len(ready), totalApplyWorkUnits(ready), opts.Reporter)
+		pushResult, err := s.executeSavedPushGroups(ctx, cfg, retryScope, pushItems, allReadyPushItems, scopeDone, workDone, len(ready), totalApplyWorkUnits(ready), opts)
 		result.AppliedCount += pushResult.appliedCount
 		result.FailedCount += pushResult.failedCount
 		result.TrashArchivedCount += pushResult.trashArchivedCount
@@ -2069,7 +2078,7 @@ func (s *Service) executePushItem(ctx context.Context, cfg config.EffectiveConfi
 		return applyItemExecution{}, err
 	}
 
-	pushResult, err := s.applyPushItem(ctx, cfg, item)
+	pushResult, err := s.applyPushItem(ctx, cfg, item, []PlanItem{item})
 	if err != nil {
 		finalState := pushFailureState(err, retryScope)
 		if attemptErr := s.recordDeliveryAttempt(item.PlanID, item.ID, finalState, err.Error()); attemptErr != nil {
@@ -2097,14 +2106,15 @@ func (s *Service) executePushItem(ctx context.Context, cfg config.EffectiveConfi
 	}, nil
 }
 
-func (s *Service) applyPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem) (pushApplyResult, error) {
+func (s *Service) applyPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, sources []PlanItem) (pushApplyResult, error) {
+	verify := func() error { return s.validatePushSources(ctx, sources) }
 	switch item.TargetAdapterFamily {
 	case "clockify":
-		return s.applyClockifyPushItem(ctx, cfg, item)
+		return s.applyClockifyPushItem(ctx, cfg, item, verify)
 	case "jira-cloud":
-		return s.applyJiraCloudPushItem(ctx, cfg, item)
+		return s.applyJiraCloudPushItem(ctx, cfg, item, verify)
 	case "jira-data-center":
-		return s.applyJiraDataPushItem(ctx, cfg, item)
+		return s.applyJiraDataPushItem(ctx, cfg, item, verify)
 	default:
 		return pushApplyResult{}, fmt.Errorf("unsupported target adapter family %q", item.TargetAdapterFamily)
 	}
@@ -2264,19 +2274,16 @@ func (s *Service) loadCurrentJiraCloudScope(ctx context.Context, cfg config.Effe
 	return sortRows(normalizeJiraCloudScope(filterJiraCloudWorklogsByUserAndWindow(worklogs, user, item.WindowFromUTC, item.WindowToUTC))), nil
 }
 
-func (s *Service) applyClockifyPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem) (pushApplyResult, error) {
+func (s *Service) applyClockifyPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, verify func() error) (pushApplyResult, error) {
 	deps, ok := clockifyDepsFromCtx(ctx)
 	if !ok {
 		var err error
-		deps, err = s.prepareClockifyPushDeps(ctx, cfg, []PlanItem{item})
+		deps, err = s.prepareClockifyPushDeps(ctx, cfg)
 		if err != nil {
 			return pushApplyResult{}, err
 		}
 	}
-	if err := deps.tagErrors[item.TargetIssue]; err != nil {
-		return pushApplyResult{}, err
-	}
-	return s.applyClockifyPushItemWithDeps(ctx, item, deps)
+	return s.applyClockifyPushItemWithDeps(ctx, item, deps, verify)
 }
 
 func clockifyCreateIssueTagIfMissing(clockifyCfg *config.ClockifyConfig) bool {
@@ -2289,7 +2296,7 @@ func clockifyCreateIssueTagIfMissing(clockifyCfg *config.ClockifyConfig) bool {
 	return *clockifyCfg.ProjectMapping.CreateIssueTagIfMissing
 }
 
-func (s *Service) applyJiraDataPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem) (pushApplyResult, error) {
+func (s *Service) applyJiraDataPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, verify func() error) (pushApplyResult, error) {
 	instance, err := requireJiraDataInstance(cfg, item.TargetAdapterInstance)
 	if err != nil {
 		return pushApplyResult{}, err
@@ -2305,26 +2312,34 @@ func (s *Service) applyJiraDataPushItem(ctx context.Context, cfg config.Effectiv
 	}
 	scope := filterJiraWorklogsByUserAndWindow(worklogs, user, item.WindowFromUTC, item.WindowToUTC)
 	result := pushApplyResult{}
+	remove := func(row jiradatacenter.Worklog) error {
+		return client.DeleteWorklog(ctx, item.TargetIssue, row.ID)
+	}
+	scoped := buildJiraDataScopedRows(item.TargetIssue, scope)
 	switch item.PlannedAction {
 	case "create":
-		for _, row := range item.Payload {
+		creates, err := remainingCreateRows(scoped, len(scope), item.Payload)
+		if err != nil {
+			return result, err
+		}
+		if err := verify(); err != nil {
+			return result, err
+		}
+		for _, row := range creates {
 			if _, err := client.CreateWorklog(ctx, item.TargetIssue, row); err != nil {
 				return result, err
 			}
 		}
 	case "replace":
-		deleteRows, createRows := diffScopedRemoteRows(buildJiraDataScopedRows(item.TargetIssue, scope), item.Payload)
-		deletedRows := scopedRemoteRowValues(deleteRows)
-		if len(deleteRows) > 0 {
-			if err := deleteRemoteJiraDataWorklogs(ctx, client, item.TargetIssue, scopedRemoteRawValues(deleteRows)); err != nil {
-				return result, err
-			}
+		deleteRows, createRows, err := reviewedReplacement(item, scoped, len(scope))
+		if err != nil {
+			return result, err
 		}
-		result.deletedRows = append([]model.Row(nil), deletedRows...)
-		if archivedCount, err := s.archiveRemoteTrashRows(ctx, item, deletedRows); err != nil {
-			result.warnings = append(result.warnings, archiveWarning(item.TargetAdapterFamily, len(deletedRows), err))
-		} else {
-			result.trashArchivedCount += archivedCount
+		if err := verify(); err != nil {
+			return result, err
+		}
+		if err := deleteReviewedRows(ctx, s, item, deleteRows, &result, remove); err != nil {
+			return result, err
 		}
 		for _, row := range createRows {
 			if _, err := client.CreateWorklog(ctx, item.TargetIssue, row); err != nil {
@@ -2332,15 +2347,15 @@ func (s *Service) applyJiraDataPushItem(ctx context.Context, cfg config.Effectiv
 			}
 		}
 	case "delete":
-		deletedRows := normalizeDeletedJiraDataRows(item.TargetIssue, scope)
-		result.deletedRows = append([]model.Row(nil), deletedRows...)
-		if err := deleteRemoteJiraDataWorklogs(ctx, client, item.TargetIssue, scope); err != nil {
+		deletedRows := scopedRemoteRowValues(scoped)
+		if err := validateReviewedDeletes(item, deletedRows, len(scope)); err != nil {
 			return result, err
 		}
-		if archivedCount, err := s.archiveRemoteTrashRows(ctx, item, deletedRows); err != nil {
-			result.warnings = append(result.warnings, archiveWarning(item.TargetAdapterFamily, len(deletedRows), err))
-		} else {
-			result.trashArchivedCount += archivedCount
+		if err := verify(); err != nil {
+			return result, err
+		}
+		if err := deleteReviewedRows(ctx, s, item, scoped, &result, remove); err != nil {
+			return result, err
 		}
 	default:
 		return pushApplyResult{}, fmt.Errorf("unsupported push action %q", item.PlannedAction)
@@ -2348,7 +2363,7 @@ func (s *Service) applyJiraDataPushItem(ctx context.Context, cfg config.Effectiv
 	return result, nil
 }
 
-func (s *Service) applyJiraCloudPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem) (pushApplyResult, error) {
+func (s *Service) applyJiraCloudPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, verify func() error) (pushApplyResult, error) {
 	instance, err := requireJiraCloudInstance(cfg, item.TargetAdapterInstance)
 	if err != nil {
 		return pushApplyResult{}, err
@@ -2364,26 +2379,34 @@ func (s *Service) applyJiraCloudPushItem(ctx context.Context, cfg config.Effecti
 	}
 	scope := filterJiraCloudWorklogsByUserAndWindow(worklogs, user, item.WindowFromUTC, item.WindowToUTC)
 	result := pushApplyResult{}
+	remove := func(row jiracloud.Worklog) error {
+		return client.DeleteWorklog(ctx, item.TargetIssue, row.ID)
+	}
+	scoped := buildJiraCloudScopedRows(item.TargetIssue, scope)
 	switch item.PlannedAction {
 	case "create":
-		for _, row := range item.Payload {
+		creates, err := remainingCreateRows(scoped, len(scope), item.Payload)
+		if err != nil {
+			return result, err
+		}
+		if err := verify(); err != nil {
+			return result, err
+		}
+		for _, row := range creates {
 			if _, err := client.CreateWorklog(ctx, item.TargetIssue, row); err != nil {
 				return result, err
 			}
 		}
 	case "replace":
-		deleteRows, createRows := diffScopedRemoteRows(buildJiraCloudScopedRows(item.TargetIssue, scope), item.Payload)
-		deletedRows := scopedRemoteRowValues(deleteRows)
-		if len(deleteRows) > 0 {
-			if err := deleteRemoteJiraCloudWorklogs(ctx, client, item.TargetIssue, scopedRemoteRawValues(deleteRows)); err != nil {
-				return result, err
-			}
+		deleteRows, createRows, err := reviewedReplacement(item, scoped, len(scope))
+		if err != nil {
+			return result, err
 		}
-		result.deletedRows = append([]model.Row(nil), deletedRows...)
-		if archivedCount, err := s.archiveRemoteTrashRows(ctx, item, deletedRows); err != nil {
-			result.warnings = append(result.warnings, archiveWarning(item.TargetAdapterFamily, len(deletedRows), err))
-		} else {
-			result.trashArchivedCount += archivedCount
+		if err := verify(); err != nil {
+			return result, err
+		}
+		if err := deleteReviewedRows(ctx, s, item, deleteRows, &result, remove); err != nil {
+			return result, err
 		}
 		for _, row := range createRows {
 			if _, err := client.CreateWorklog(ctx, item.TargetIssue, row); err != nil {
@@ -2391,15 +2414,15 @@ func (s *Service) applyJiraCloudPushItem(ctx context.Context, cfg config.Effecti
 			}
 		}
 	case "delete":
-		deletedRows := normalizeDeletedJiraCloudRows(item.TargetIssue, scope)
-		result.deletedRows = append([]model.Row(nil), deletedRows...)
-		if err := deleteRemoteJiraCloudWorklogs(ctx, client, item.TargetIssue, scope); err != nil {
+		deletedRows := scopedRemoteRowValues(scoped)
+		if err := validateReviewedDeletes(item, deletedRows, len(scope)); err != nil {
 			return result, err
 		}
-		if archivedCount, err := s.archiveRemoteTrashRows(ctx, item, deletedRows); err != nil {
-			result.warnings = append(result.warnings, archiveWarning(item.TargetAdapterFamily, len(deletedRows), err))
-		} else {
-			result.trashArchivedCount += archivedCount
+		if err := verify(); err != nil {
+			return result, err
+		}
+		if err := deleteReviewedRows(ctx, s, item, scoped, &result, remove); err != nil {
+			return result, err
 		}
 	default:
 		return pushApplyResult{}, fmt.Errorf("unsupported push action %q", item.PlannedAction)
@@ -2823,6 +2846,20 @@ func applyInspectionRowDiffCounts(item *PlanItem, counts rowDiffCounts) {
 
 func applyInspectionRowDiffSummary(item *PlanItem, desired, current []model.Row) {
 	applyInspectionRowDiffCounts(item, summarizeRowDiffs(desired, current))
+	if item.PlanDirection == "push" && item.PlanStatus == "ready" {
+		scoped := make([]scopedRemoteRow[model.Row], 0, len(current))
+		for _, row := range current {
+			if row.IssueKey == "" {
+				row.IssueKey = item.TargetIssue
+			}
+			scoped = append(scoped, scopedRemoteRow[model.Row]{row: row})
+		}
+		for i := range scoped {
+			scoped[i].row.Description = normalizedRemoteDescription(scoped[i].row.Description)
+		}
+		deletes, _ := diffScopedRemoteRows(scoped, desired)
+		item.InspectionSummary.DeleteRows = scopedRemoteRowValues(deletes)
+	}
 }
 
 func rowsEquivalent(a, b []model.Row) bool {
@@ -2856,6 +2893,7 @@ func normalizeJiraDataScope(items []jiradatacenter.Worklog) []model.Row {
 			StartedAtUTC:    startedAt.UTC(),
 			DurationSeconds: item.TimeSpentSeconds,
 			Description:     remoteCommentText(item.Comment),
+			SourceRowID:     item.ID,
 		})
 	}
 	return rows
@@ -2872,6 +2910,7 @@ func normalizeJiraCloudScope(items []jiracloud.Worklog) []model.Row {
 			StartedAtUTC:    startedAt.UTC(),
 			DurationSeconds: item.TimeSpentSeconds,
 			Description:     remoteCommentText(item.Comment),
+			SourceRowID:     item.ID,
 		})
 	}
 	return rows
@@ -3244,39 +3283,6 @@ func buildDeliveryKey(item PlanItem) string {
 			hashPayload(payload),
 	))
 	return hex.EncodeToString(sum[:])
-}
-
-// findEntriesByTimeIntervals returns entries whose start time and duration match any row.
-// Used as a fallback when tag-based filtering finds nothing — for example when the
-// Clockify issue tag was deleted after the entry was created.
-func findEntriesByTimeIntervals(entries []clockify.TimeEntry, rows []model.Row) []clockify.TimeEntry {
-	if len(rows) == 0 {
-		return nil
-	}
-	seen := map[string]struct{}{}
-	var matches []clockify.TimeEntry
-	for _, entry := range entries {
-		if _, already := seen[entry.ID]; already {
-			continue
-		}
-		start, err := time.Parse(time.RFC3339, entry.TimeInterval.Start)
-		if err != nil || entry.TimeInterval.End == "" {
-			continue
-		}
-		end, err := time.Parse(time.RFC3339, entry.TimeInterval.End)
-		if err != nil {
-			continue
-		}
-		duration := int(end.Sub(start).Seconds())
-		for _, row := range rows {
-			if start.UTC().Equal(row.StartedAtUTC.UTC()) && duration == row.DurationSeconds {
-				matches = append(matches, entry)
-				seen[entry.ID] = struct{}{}
-				break
-			}
-		}
-	}
-	return matches
 }
 
 func sumEntryDurations(entries []clockify.TimeEntry) int {

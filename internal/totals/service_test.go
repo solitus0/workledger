@@ -87,8 +87,8 @@ func TestCollectAllRunsTargetsConcurrentlyAndPreservesOrder(t *testing.T) {
 
 	<-done
 
-	if code != 4 {
-		t.Fatalf("expected first non-zero exit code 4, got %d", code)
+	if code != 3 {
+		t.Fatalf("expected first non-zero exit code 3, got %d", code)
 	}
 	if len(items) != 4 {
 		t.Fatalf("expected 4 items, got %d", len(items))

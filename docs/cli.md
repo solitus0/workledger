@@ -2,9 +2,9 @@
 
 [Documentation](README.md) · [Daily workflows](usage.md)
 
-The CLI is Workledger’s primary interface for people, agents, and scripts. Use JSON output, dry runs on supported mutations, and batch payloads for automation. The [optional TUI](keybindings.md) provides interactive review of the same local ledger.
+The CLI is Workledger’s primary interface for people, agents, and scripts. Use JSON output, previews on supported mutations, and batch payloads for automation. The [optional TUI](keybindings.md) provides interactive review of the same local ledger.
 
-Run `workledger --help` for command groups and `workledger <command> --help` for exact flags and examples. Bare `workledger` displays help. Use `workledger version`, `--version`, or `-v` to inspect the installed version.
+Run `workledger --help` for command groups and `workledger <command> --help` for exact flags and examples. Bare `workledger` displays help. Use `workledger version` or `--version` to inspect the installed version. `-h` shows concise usage. Run `workledger help worklogs add --json` to inspect the flags and examples programmatically. View the manual with `workledger help worklogs add --man | man -l -`.
 
 ## Dates and local time
 
@@ -42,22 +42,22 @@ Local start timestamps use those date forms followed by `THH:MM`, for example `2
 ```
 
 ```sh
-workledger worklogs apply --file payload.json --dry --output json
-workledger worklogs apply --file payload.json --output json
+workledger worklogs apply --file payload.json --preview --json
+workledger worklogs apply --file payload.json --json
 ```
 
-Use `--stdin` instead of `--file` to read a payload from stdin. Issue keys may be omitted for unassigned work. Issue metadata uses a separate JSON-array patch format described in [daily workflows](usage.md#issues-epics-and-effort-budgets).
+Use `--file -` (or `--stdin`) to read a payload from stdin. An explicit payload pipe works with `--no-input` and honors `--timeout`. Issue keys may be omitted for unassigned work. Issue metadata uses a separate JSON-array patch format described in [daily workflows](usage.md#issues-epics-and-effort-budgets).
 
 ## Local worklog metadata
 
 Each worklog can store any JSON value. Metadata stays local and is preserved through edits, moves, and trash and restore. On upgrade, run `workledger init` to add the metadata columns to an existing database.
 
-Use `--metadata JSON` or `--metadata-file PATH` with `worklogs add` and `worklogs update`. Use `-` as the metadata file path to read JSON from stdin. Prefer a file or stdin for private values. Setting metadata replaces the whole value. `--metadata null` stores JSON null and `--clear-metadata` unsets it. `update --dry` shows the before and after records without saving.
+Use `--metadata JSON` or `--metadata-file PATH` with `worklogs add` and `worklogs update`. Use `-` as the metadata file path to read JSON from stdin. Prefer a file or stdin for private values. Setting metadata replaces the whole value. `--metadata null` stores JSON null and `--clear-metadata` unsets it. `update --preview` shows the before and after records without saving.
 
 ```sh
-workledger worklogs add --started todayT09:00 --duration 20m --description 'Review changes' --metadata-file - --dry < metadata.json
-workledger worklogs update <id> --clear-metadata --dry --output json
-workledger worklogs list --metadata-path /codex/thread_ids --metadata-value '"THREAD_ID"' --fields id,metadata --output json
+workledger worklogs add --started todayT09:00 --duration 20m --description 'Review changes' --metadata-file - --preview < metadata.json
+workledger worklogs update <id> --clear-metadata --preview --json
+workledger worklogs list --metadata-path /codex/thread_ids --metadata-value '"THREAD_ID"' --fields id,metadata --json
 ```
 
 `--metadata-path` and `--metadata-value` work together on `list`, including with date or issue filters. Use a JSON Pointer for the path and an empty string for the root. The value must be a JSON scalar. It matches the selected value or an immediate member of an array at that path. Values match by type and numbers match by spelling, so `1` and `1.0` are distinct.
@@ -66,24 +66,29 @@ JSON add, update, and apply results include metadata when set. Use `--fields met
 
 ## Output and exit codes
 
-Human output defaults to tables. Use `--output json` for automation:
+Terminal stdout defaults to a table. Redirected stdout defaults to headerless tab-separated records. Plain worklog listing streams records in order and emits zero bytes when empty. Explicit formats are `--json`, `--plain`, and `--output table|json|plain`.
 
 ```sh
-workledger worklogs list --today --output json
-workledger activity list --source tui --limit 20 --output json
+workledger worklogs list --today --json
+workledger activity list --source tui --limit 20 --json
 ```
 
-Stdout contains command output. Logs, diagnostics, and progress use stderr; JSON output remains parseable without mixed log lines. Commands that support `--fields` can select record fields; consult their help for allowed names. The interactive TUI rejects an explicit `--output` flag.
+Stdout contains requested results. Stderr carries diagnostics and progress. JSON mode suppresses progress and emits one diagnostic object on failure. Commands that support `--fields` can select record fields; consult their help for allowed names. The interactive TUI accepts terminal display only. Shell completion emits raw scripts by default and wraps the script in a JSON object when explicitly requested with `--json`.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | Success |
-| `1` | Unexpected failure |
-| `2` | Validation or input failure |
-| `3` | Not found |
-| `4` | Authentication failure |
-| `5` | External or connectivity failure |
+| `0` | Success, including empty results |
+| `1` | Runtime or upstream failure |
+| `2` | Invalid usage or input |
+| `3` | Authentication or permission failure |
+| `4` | Requested resource absent |
+| `5` | Conflict or failed precondition |
 | `6` | Partial success |
-| `130` | Interrupted or canceled where reported |
+| `130` | Interrupted or canceled |
+| `143` | Terminated by SIGTERM |
 
-Read the result details on partial success; some mutations may have completed. Saved-plan outcomes and uncertainty need the recovery flow in [synchronization](synchronization.md#handle-partial-results).
+A JSON error is written to stderr as `{"error":{"code":"…","exit_code":2,"message":"…","run":"…","retryable":false}}`. Completed results can remain on stdout after partial success. Existing JSON success envelopes and the legacy `--output json` spelling remain supported.
+
+`--preview` (short `-n`) shows proposed changes. `--dry` remains accepted. Automatic placement and shift previews return a review token for `--if-match`, which detects a changed placement or selected worklog revisions. `--offline` blocks tracker access. Workledger sends no telemetry. It accepts `--no-telemetry` and honors `DO_NOT_TRACK`. `--timeout` sets a duration for context-aware work. Prompts require terminal stdin and stderr and are disabled in CI, JSON, or with `--no-input`. `--interactive` can opt in with terminal streams.
+
+An interrupted plan can have committed scopes. JSON retains output for completed work and reports unfinished scopes in the stderr diagnostic. Saved-plan outcomes and uncertainty need the recovery flow in [synchronization](synchronization.md#handle-partial-results).

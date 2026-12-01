@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 
@@ -52,14 +53,6 @@ func scopedRemoteRowValues[T any](rows []scopedRemoteRow[T]) []model.Row {
 		items = append(items, row.row)
 	}
 	return sortRows(items)
-}
-
-func scopedRemoteRawValues[T any](rows []scopedRemoteRow[T]) []T {
-	items := make([]T, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, row.raw)
-	}
-	return items
 }
 
 func buildClockifyScopedRows(entries []clockify.TimeEntry, tagsByID map[string]clockify.Tag, fallbackIssueKey string) []scopedRemoteRow[clockify.TimeEntry] {
@@ -144,4 +137,52 @@ func buildJiraCloudScopedRow(issueKey string, item jiracloud.Worklog) (model.Row
 		Description:     description,
 		SourceRowID:     item.ID,
 	}, true
+}
+
+func normalizedRemoteDescription(text string) string {
+	if normalized, err := worklogs.NormalizeDescription(text); err == nil {
+		return normalized
+	}
+	return text
+}
+
+func validateReviewedDeletes(item PlanItem, actual []model.Row, count int) error {
+	if count == 0 {
+		return nil
+	}
+	reviewed := make(map[string]string, len(item.InspectionSummary.DeleteRows))
+	for _, row := range item.InspectionSummary.DeleteRows {
+		if row.SourceRowID != "" {
+			reviewed[row.SourceRowID] = pushRowKey(row)
+		}
+	}
+	if len(actual) == count {
+		for _, row := range actual {
+			if key, ok := reviewed[row.SourceRowID]; !ok || key != pushRowKey(row) {
+				return fmt.Errorf("%w: remote deletion set changed for %s. Prepare a fresh push plan", ErrPrecondition, item.TargetIssue)
+			}
+			delete(reviewed, row.SourceRowID)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: remote deletion scope for %s contains unreviewable rows. Prepare a fresh push plan", ErrPrecondition, item.TargetIssue)
+}
+
+func remainingCreateRows[T any](remote []scopedRemoteRow[T], count int, desired []model.Row) ([]model.Row, error) {
+	deletes, creates := diffScopedRemoteRows(remote, desired)
+	if len(remote) != count || len(deletes) != 0 {
+		return nil, fmt.Errorf("%w: create-only scope contains unexpected remote rows. Prepare a fresh push plan", ErrPrecondition)
+	}
+	return creates, nil
+}
+
+func reviewedReplacement[T any](item PlanItem, remote []scopedRemoteRow[T], count int) ([]scopedRemoteRow[T], []model.Row, error) {
+	deletes, creates := diffScopedRemoteRows(remote, item.Payload)
+	if len(remote) != count {
+		return nil, nil, fmt.Errorf("%w: remote scope contains unreviewable rows. Prepare a fresh push plan", ErrPrecondition)
+	}
+	if err := validateReviewedDeletes(item, scopedRemoteRowValues(deletes), len(deletes)); err != nil {
+		return nil, nil, err
+	}
+	return deletes, creates, nil
 }

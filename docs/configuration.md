@@ -2,30 +2,31 @@
 
 [Documentation](README.md) · [Synchronization](synchronization.md)
 
-## Initialize local storage
+## Configuration and storage
 
 ```sh
-workledger init
-workledger config
+workledger config --origin
 workledger status
+workledger status check
 ```
 
-`init` writes a starter configuration when missing and provisions or updates local SQLite storage. It reuses a valid existing config. `config` validates and summarizes the effective configuration; `status` checks config, storage, token environment variables, routing, and adapter connectivity.
+The first local write provisions the default ledger. `init` can write a starter config and explicitly provision, migrate, or repair SQLite. Both `init` and bare `status` are local. `status check` explicitly tests writability and contacts configured Jira and Clockify adapters.
 
-| File | Default location | Owner |
+| Platform | Config directory | State directory |
 | --- | --- | --- |
-| Configuration | `~/.config/workledger/config.yaml` | Operator-managed YAML |
-| Canonical worklogs and saved plans | `~/.local/share/workledger/worklogs.db` | Local SQLite storage |
+| macOS | `~/Library/Application Support/workledger` | Same directory |
+| Linux | `~/.config/workledger` | `~/.local/state/workledger` |
+| Windows | `%APPDATA%/workledger` | `%LOCALAPPDATA%/workledger` |
+
+The files are `config.yaml` and `worklogs.db`. `XDG_CONFIG_HOME` and `XDG_STATE_HOME` override the respective base directories. Existing `~/.config/workledger/config.yaml` is discovered when there is no platform config or XDG config override. Its configured ledger path continues to apply.
+
+Effective settings use command flags where available, then environment overrides, project `workledger.yaml`, user YAML, system YAML, and built-in defaults. On Unix the system default is `/etc/workledger/config.yaml`. `WORKLEDGER_CONFIG`, `WORKLEDGER_PROJECT_CONFIG`, and `WORKLEDGER_SYSTEM_CONFIG` select the respective files. `WORKLEDGER_OUTPUT`, `WORKLEDGER_TIMEZONE`, and `WORKLEDGER_SQLITE_PATH` override those settings for the session.
 
 ## Set your workday
 
-The starter config includes these active defaults, plus commented adapter examples:
+The built-in workday defaults also appear in the starter config. Timezone and ledger path are optional overrides.
 
 ```yaml
-default_output: table
-local_timezone: Europe/Vilnius
-storage:
-  sqlite_path: ~/.local/share/workledger/worklogs.db
 worklogs:
   minimum_duration_seconds: 900
   daily_minimum_quota_seconds: 28800
@@ -34,24 +35,24 @@ worklogs:
   daily_lunch: "12:00-12:45"
 ```
 
-Choose your actual IANA timezone before entering local timestamps. The quota informs context and daily remaining time. Workday boundaries and lunch guide automatic placement. See [placement rules](usage.md#place-work-into-free-time) for the distinction between fitting an interval and allowing a late start.
+Set `local_timezone` to an IANA timezone if you need an override for the system timezone. The quota informs context and daily remaining time. Workday boundaries and lunch guide automatic placement. See [placement rules](usage.md#place-work-into-free-time) for the distinction between fitting an interval and allowing a late start.
 
 Set `storage.sqlite_path` to move storage deliberately. Keep the database and its parent directory writable; SQLite also needs access for WAL and sidecar files. Back up the database before moving or replacing it.
 
 ## Add Jira Cloud
 
 ```sh
-workledger setup jira-cloud --instance main --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ
+workledger jira-cloud add main --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ
 ```
 
 Create a token using Atlassian’s [API token guide](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/). The site URL shown above uses the guide’s token-without-scopes flow; scoped tokens use Atlassian’s API gateway URL instead.
 
-Set the `JIRA_TOKEN` environment variable in the shell that launches Workledger. The config stores the variable’s name, not its value. Do not put token values in YAML or commit operator config.
+Set the `JIRA_TOKEN` environment variable in the shell that launches Workledger. Use a portable shell variable name such as `JIRA_TOKEN`. The config stores the variable name. Do not put token values in YAML or commit operator config.
 
 `PROJ` tells Workledger that an issue such as `PROJ-123` belongs to the `main` Jira instance. This is an ownership routing rule, not a setup-time filter or display label. Repeat `--issue-prefix` for every project owned by that instance:
 
 ```sh
-workledger setup jira-cloud --instance main --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ --issue-prefix APP
+workledger jira-cloud add main --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ --issue-prefix APP
 ```
 
 The repeated-prefix example is an alternative to the first setup command. Do not run it to create the same instance twice; edit the existing operator-managed config when extending an instance.
@@ -59,7 +60,7 @@ The repeated-prefix example is an alternative to the first setup command. Do not
 ## Add Jira Data Center
 
 ```sh
-workledger setup jira-data-center --instance internal --base-url https://jira.example.com --token-env JIRA_DC_TOKEN --issue-prefix OPS
+workledger jira-data-center add internal --base-url https://jira.example.com --token-env JIRA_DC_TOKEN --issue-prefix OPS
 ```
 
 Create a personal access token using Atlassian’s [Data Center token guide](https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html), then set `JIRA_DC_TOKEN` in the launching shell. `OPS` routes keys such as `OPS-42` to the `internal` instance. Repeat the prefix flag for additional projects. Cloud uses email and API-token authentication; Data Center uses bearer-token authentication.
@@ -69,13 +70,13 @@ Create a personal access token using Atlassian’s [Data Center token guide](htt
 For interactive prompts:
 
 ```sh
-workledger setup clockify
+workledger clockify setup
 ```
 
 Or provide the required identifiers and mapping:
 
 ```sh
-workledger setup clockify --workspace-id <workspace-id> --user-id <user-id> --api-key-env CLOCKIFY_API_KEY --project-map PROJ=Engineering
+workledger clockify setup --workspace-id <workspace-id> --user-id <user-id> --api-key-env CLOCKIFY_API_KEY --project-map PROJ=Engineering
 ```
 
 Generate a key in Clockify’s profile settings using the official [API key instructions](https://clockify.me/help/getting-started/manage-your-profile-settings), then set `CLOCKIFY_API_KEY` in the launching shell.
@@ -90,8 +91,8 @@ Clockify is optional. Jira-only setups do not need Clockify mappings, and mappin
 
 ```sh
 workledger routing list
-workledger route explain PROJ-123
-workledger status
+workledger routing explain PROJ-123
+workledger status check
 ```
 
 For Clockify, also run:
@@ -102,8 +103,8 @@ workledger clockify mappings validate
 
 The Jira route result should identify the intended adapter family and instance. Fix unmatched or ambiguous ownership instead of guessing a destination. The same prefix cannot be owned by two instances in one Jira family. Reporting profiles can route reporting copies to configured target issues; inspect the starter YAML reference and `route explain` before using them.
 
-Each setup command supports interactive prompts and flags. Use `workledger setup <adapter> --help` for its exact inputs.
+Each setup command has terminal prompts and flag equivalents. Run the chosen command with `--help` to see its inputs.
 
 ## Import before pushing
 
-When status succeeds, complete the [first import](synchronization.md#first-import) from every intended source. Pull, review, and apply the entire date window before the first push. Remote-only rows outside the imported history can otherwise be treated as cleanup by push reconciliation.
+When connectivity checks succeed, complete the [first import](synchronization.md#first-import) from every intended source. Pull, review, and apply the entire date window before the first push. Remote-only rows outside the imported history can otherwise be treated as cleanup by push reconciliation.

@@ -2,7 +2,7 @@
 name: worklogs-creator
 description: Allocate, preview, and create local Workledger worklogs from the current session, user-provided notes, or a Worklogs Scavenger handoff. Use explicit user-supplied time and save only when the user asks to log, book, or apply.
 metadata:
-  version: "1.2.1"
+  version: "1.3.0"
 ---
 
 # Worklogs Creator

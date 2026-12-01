@@ -24,7 +24,7 @@ func (a *app) newPresetAddCommand() *cobra.Command {
 		Use: "add <slug>", Short: "Add a worklog preset", Args: cobra.ExactArgs(1),
 		Example: `  workledger presets add daily-standup --issue PROJ-123 --start 09:45 --duration 15m --description "Daily standup"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			cfg, service, cleanup, err := a.loadPresetService(mode, true, "presets add")
 			if err != nil {
 				return err
@@ -48,7 +48,7 @@ func (a *app) newPresetListCommand() *cobra.Command {
 	return &cobra.Command{
 		Use: "list", Short: "List worklog presets", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			_, service, cleanup, err := a.loadPresetService(mode, false, "")
 			if err != nil {
 				return err
@@ -78,7 +78,7 @@ func (a *app) newPresetShowCommand() *cobra.Command {
 	return &cobra.Command{
 		Use: "show <slug>", Short: "Show a worklog preset", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			_, service, cleanup, err := a.loadPresetService(mode, false, "")
 			if err != nil {
 				return err
@@ -98,7 +98,7 @@ func (a *app) newPresetUpdateCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "update <slug>", Short: "Update a worklog preset", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			cfg, service, cleanup, err := a.loadPresetService(mode, true, "presets update")
 			if err != nil {
 				return err
@@ -124,10 +124,14 @@ func (a *app) newPresetUpdateCommand() *cobra.Command {
 }
 
 func (a *app) newPresetDeleteCommand() *cobra.Command {
-	return &cobra.Command{
+	var yes bool
+	cmd := &cobra.Command{
 		Use: "delete <slug>", Short: "Delete a worklog preset", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
+			if err := a.ensureConfirmation(cmd, yes, "Permanently delete preset "+args[0]); err != nil {
+				return err
+			}
 			_, service, cleanup, err := a.loadPresetService(mode, true, "presets delete")
 			if err != nil {
 				return err
@@ -143,6 +147,8 @@ func (a *app) newPresetDeleteCommand() *cobra.Command {
 			return renderTable(a.stdout, []string{"NAME", "DELETED"}, [][]string{{result.Name, result.DeletedAt.Format(time.RFC3339)}})
 		},
 	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Confirm permanent preset deletion")
+	return cmd
 }
 
 func (a *app) newPresetApplyCommand() *cobra.Command {
@@ -152,7 +158,7 @@ func (a *app) newPresetApplyCommand() *cobra.Command {
 		Use: "apply <slug>", Short: "Apply a preset to one local day", Args: cobra.ExactArgs(1),
 		Example: "  workledger presets apply daily-standup --date tomorrow\n  workledger presets apply daily-standup --date 2026-09-07 --start 10:00 --dry",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			cfg, service, cleanup, err := a.loadPresetService(mode, !dry, "presets apply")
 			if err != nil {
 				return err
@@ -181,7 +187,7 @@ func (a *app) newPresetApplyCommand() *cobra.Command {
 			return renderTable(a.stdout, []string{"ID", "ISSUE", "WINDOW", "DURATION", "DESCRIPTION"}, activeRows(result.Records, cfg.Location, []string{"id", "issue_key", "started_at", "duration_seconds", "description"}, 0))
 		},
 	}
-	cmd.Flags().StringVar(&date, "date", "", "Target local date: YYYY-MM-DD, today, yesterday, tomorrow, mon..sun, +Nd, or -Nd")
+	cmd.Flags().StringVar(&date, "date", "today", "Target local date: YYYY-MM-DD, today, yesterday, tomorrow, mon..sun, +Nd, or -Nd")
 	cmd.Flags().StringVar(&issue, "issue", "", "Override issue key")
 	cmd.Flags().StringVar(&start, "start", "", "Override local start time in HH:MM form")
 	cmd.Flags().StringVar(&duration, "duration", "", "Override worklog duration")
@@ -209,7 +215,7 @@ func (a *app) loadPresetService(mode string, requireWrite bool, operation string
 func (a *app) handlePresetError(mode string, err error) error {
 	switch {
 	case errors.Is(err, presets.ErrNotFound):
-		return a.fail(mode, 3, "not_found", "worklog preset not found", nil)
+		return a.fail(mode, 4, "not_found", "worklog preset not found", nil)
 	case errors.Is(err, presets.ErrConflict):
 		return a.fail(mode, 2, "conflict", "worklog preset changed since it was selected", nil)
 	case errors.Is(err, presets.ErrValidation):

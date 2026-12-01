@@ -83,11 +83,22 @@ func (e exitError) Error() string {
 }
 
 type app struct {
+	context              context.Context
+	helpErr              error
 	args                 []string
 	stdin                io.Reader
 	stdout               io.Writer
 	stderr               io.Writer
-	diagnosticsOnStderr  bool
+	terminalOutput       bool
+	command              *cobra.Command
+	noInput              bool
+	forceInteractive     bool
+	quiet                bool
+	started              bool
+	diagnosticWritten    bool
+	verbose              bool
+	cancel               context.CancelFunc
+	activityRun          *cliActivityRun
 	activeActivityID     string
 	activityErrorCode    string
 	activityErrorMessage string
@@ -244,32 +255,64 @@ func trimmedUsages(flags *pflag.FlagSet) string {
 	return usage + "\n"
 }
 
-func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	a := &app{args: args, stdin: os.Stdin, stdout: stdout, stderr: stderr}
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int) {
+	a := &app{context: ctx, args: args, stdin: os.Stdin, stdout: stdout, stderr: stderr, terminalOutput: isTTYWriter(stdout)}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			code = a.reportCrash()
+			a.finishCLIActivity(a.activityRun, code)
+		}
+	}()
 	cmd := a.newRootCommand()
 	cmd.SetArgs(args)
 	cmd.SetOut(stdout)
 	cmd.SetErr(stderr)
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
-	activityRun := a.startCLIActivity(cmd, args)
-
-	err := cmd.ExecuteContext(ctx)
-	code := 0
+	executed, err := cmd.ExecuteContextC(ctx)
+	if err == nil {
+		err = a.helpErr
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if a.cancel != nil {
+		defer a.cancel()
+	}
+	if a.command == nil {
+		a.command = executed
+	}
 	if err != nil {
 		var exitErr exitError
 		if errors.As(err, &exitErr) {
 			code = exitErr.code
 		} else {
-			fmt.Fprintln(stderr, err.Error())
-			code = 1
+			diagnostic, handled := a.contextDiagnostic(err)
+			if !handled {
+				diagnostic = commandDiagnostic{Code: "unexpected_error", ExitCode: 1, Message: err.Error()}
+				if !a.started {
+					diagnostic.Code, diagnostic.ExitCode = "validation_error", 2
+				}
+			}
+			code = a.reportDiagnostic(a.defaultOutputMode(diagnosticOutputFlag(args)), diagnostic).(exitError).code
 		}
 		if a.activityErrorCode == "" {
 			a.activityErrorCode = "unexpected_error"
 			a.activityErrorMessage = "operation failed"
 		}
 	}
-	a.finishCLIActivity(activityRun, code)
+	if code != 0 && !a.diagnosticWritten {
+		reason, message := "operation_failed", "operation failed"
+		switch code {
+		case 6:
+			reason, message = "partial_success", "operation completed with failures"
+		case 130:
+			reason, message = "interrupted", "operation was interrupted"
+		}
+		mode := a.defaultOutputMode(diagnosticOutputFlag(args))
+		code = a.fail(mode, code, reason, message, nil).(exitError).code
+	}
+	a.finishCLIActivity(a.activityRun, code)
 	return code
 }
 
@@ -277,11 +320,12 @@ func (a *app) newRootCommand() *cobra.Command {
 	var showVersion bool
 
 	root := &cobra.Command{
-		Use:           "workledger",
-		Short:         "Agent-friendly CLI for local worklogs",
-		Long:          "Workledger is an agent-friendly CLI for local worklogs, daily planning,\nand reviewed sync with Jira and Clockify.\n\nUse structured JSON output, dry runs, and batch payloads in agent and\nscripted workflows. Open the optional TUI with 'workledger tui' for\ninteractive review.",
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:               "workledger",
+		Short:             "Agent-friendly CLI for local worklogs",
+		Long:              "Workledger is an agent-friendly CLI for local worklogs, daily planning,\nand reviewed sync with Jira and Clockify.\n\nUse structured JSON output, previews, and batch payloads in agent and\nscripted workflows. Open the optional TUI with 'workledger tui' for\ninteractive review.",
+		SilenceErrors:     true,
+		SilenceUsage:      true,
+		PersistentPreRunE: a.prepareCommand,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if showVersion {
 				return a.runVersion(cmd)
@@ -290,19 +334,44 @@ func (a *app) newRootCommand() *cobra.Command {
 		},
 	}
 
-	root.PersistentFlags().String("output", "", "Output mode: table or json")
-	root.Flags().BoolVarP(&showVersion, "version", "v", false, "Print version")
+	flags := root.PersistentFlags()
+	flags.StringP("output", "o", "", "Output format: table, json, or plain")
+	flags.Bool("json", false, "Write structured JSON")
+	flags.Bool("plain", false, "Write headerless records")
+	flags.BoolP("quiet", "q", false, "Suppress progress")
+	flags.BoolP("verbose", "v", false, "Show verbose diagnostics")
+	flags.Bool("no-input", false, "Disable prompts")
+	flags.Bool("interactive", false, "Allow prompts in a terminal")
+	flags.Bool("no-color", false, "Disable terminal color")
+	flags.Bool("offline", false, "Disallow tracker connections")
+	flags.Bool("no-telemetry", false, "Disable telemetry (Workledger sends none)")
+	flags.Duration("timeout", 0, "Maximum command duration")
+	root.Flags().BoolVar(&showVersion, "version", false, "Print version")
 	root.CompletionOptions.DisableDefaultCmd = true
 
 	root.AddCommand(a.newVersionCommand())
 	root.AddCommand(a.newInitCommand())
 	root.AddCommand(a.newConfigCommand())
 	root.AddCommand(a.newSetupCommand())
+	for _, adapter := range []struct {
+		name string
+		add  *cobra.Command
+	}{
+		{"jira-cloud", a.newSetupJiraCloudCommand("add <instance>")},
+		{"jira-data-center", a.newSetupJiraDataCommand("add <instance>")},
+	} {
+		group := &cobra.Command{Use: adapter.name, Short: "Configure " + adapter.name}
+		group.AddCommand(adapter.add)
+		root.AddCommand(group)
+	}
 	root.AddCommand(a.newWorklogsCommand())
 	root.AddCommand(a.newPresetsCommand())
 	root.AddCommand(a.newTrashCommand())
 	root.AddCommand(a.newTotalsCommand())
 	root.AddCommand(a.newStatusCommand())
+	doctor := a.statusCommand("doctor", true)
+	doctor.Hidden = true
+	root.AddCommand(doctor)
 	root.AddCommand(a.newRoutingCommand())
 	root.AddCommand(a.newRouteCommand())
 	root.AddCommand(a.newClockifyCommand())
@@ -311,6 +380,7 @@ func (a *app) newRootCommand() *cobra.Command {
 	root.AddCommand(a.newCompletionCommand())
 	root.AddCommand(a.newActivityCommand())
 	root.AddCommand(a.newTUICommand())
+	a.addCommandContracts(root)
 	a.configureCompletions(root)
 
 	return root
@@ -327,7 +397,7 @@ func (a *app) newVersionCommand() *cobra.Command {
 }
 
 func (a *app) runVersion(cmd *cobra.Command) error {
-	mode := outputMode(cmd)
+	mode := a.outputMode(cmd)
 	if mode == "json" {
 		return a.writeJSON(map[string]string{"version": Version})
 	}
@@ -340,7 +410,7 @@ func (a *app) newInitCommand() *cobra.Command {
 		Use:   "init",
 		Short: "Bootstrap local config and SQLite storage",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			configPath, err := config.ConfigPath()
 			if err != nil {
 				return a.fail(mode, 1, "unexpected_error", "resolve config path", nil)
@@ -349,19 +419,18 @@ func (a *app) newInitCommand() *cobra.Command {
 			if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
 			}
-			if err := config.TightenDir(filepath.Dir(configPath)); err != nil {
-				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
+			if os.Getenv("WORKLEDGER_CONFIG") == "" {
+				if err := config.TightenDir(filepath.Dir(configPath)); err != nil {
+					return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
+				}
 			}
 
 			configStatus := "reused"
-			if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
-				clockifyCfg, err := a.bootstrapClockifyConfig(cmd.Context())
-				if err != nil {
-					return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
-				}
-				if err := os.WriteFile(configPath, config.DefaultConfigBytes(clockifyCfg), 0o600); err != nil {
-					return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
-				}
+			created, err := config.WriteInitial(configPath)
+			if err != nil {
+				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
+			}
+			if created {
 				configStatus = "created"
 			}
 			if err := config.TightenFile(configPath); err != nil {
@@ -377,9 +446,6 @@ func (a *app) newInitCommand() *cobra.Command {
 			}
 
 			if err := os.MkdirAll(filepath.Dir(effective.SQLitePath), 0o700); err != nil {
-				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
-			}
-			if err := config.TightenDir(filepath.Dir(effective.SQLitePath)); err != nil {
 				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
 			}
 
@@ -407,15 +473,10 @@ func (a *app) newInitCommand() *cobra.Command {
 				return a.writeJSON(payload)
 			}
 
-			_, _ = fmt.Fprintf(
-				a.stdout,
-				"Local worklogs are ready.\n\nConfig:\n  Status: %s\n  Path: %s\n\nClockify:\n  Status: %s\n\nDatabase:\n  Path: %s\n\nNext:\n  workledger worklogs add\n\nOptional adapter setup:\n  workledger setup jira-cloud --instance <name>\n  workledger setup jira-data-center --instance <name>\n  workledger setup clockify\n\nInspect anytime:\n  workledger config\n",
-				initConfigStatusLabel(configStatus),
-				effective.ConfigPath,
-				initClockifyStatusLabel(configStatus, effective.File.Clockify),
-				effective.SQLitePath,
-			)
-			return nil
+			return renderTable(a.stdout, []string{"RESOURCE", "STATUS", "PATH"}, [][]string{
+				{"config", initConfigStatusLabel(configStatus), effective.ConfigPath},
+				{"sqlite", string(sqliteStatus), effective.SQLitePath},
+			})
 		},
 	}
 }
@@ -431,22 +492,13 @@ func initConfigStatusLabel(status string) string {
 	}
 }
 
-func initClockifyStatusLabel(configStatus string, clockifyCfg *config.ClockifyConfig) string {
-	if configStatus == "reused" {
-		return "kept existing config"
-	}
-	if clockifyCfg != nil && strings.TrimSpace(clockifyCfg.Auth.APIKeyEnv) == "CLOCKIFY_API_KEY" {
-		return "auto-configured from discovered CLOCKIFY_API_KEY"
-	}
-	return "not auto-configured from CLOCKIFY_API_KEY"
-}
-
 func (a *app) newConfigCommand() *cobra.Command {
-	return &cobra.Command{
+	var origin bool
+	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Show effective config",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, issues, err := config.ValidateExisting()
 			if err != nil {
 				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
@@ -455,6 +507,9 @@ func (a *app) newConfigCommand() *cobra.Command {
 				return a.fail(mode, 2, "validation_error", "config validation failed", issues)
 			}
 			summary := config.Summary(effective)
+			if origin {
+				return a.renderConfigOrigins(cmd, mode, effective)
+			}
 			if mode == "json" {
 				return a.writeJSON(map[string]any{
 					"config_path":                 summary.ConfigPath,
@@ -494,6 +549,39 @@ func (a *app) newConfigCommand() *cobra.Command {
 			return renderTable(a.stdout, []string{"FIELD", "VALUE"}, rows)
 		},
 	}
+	cmd.Flags().BoolVar(&origin, "origin", false, "Show the origin of effective settings")
+	for _, name := range []string{"validate", "summary"} {
+		cmd.AddCommand(&cobra.Command{Use: name, Hidden: true, Args: cobra.NoArgs, RunE: cmd.RunE})
+	}
+	cmd.AddCommand(a.newConfigEnvCommand())
+	return cmd
+}
+
+func (a *app) newConfigEnvCommand() *cobra.Command {
+	return &cobra.Command{
+		Use: "env", Hidden: true, Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			mode := a.outputMode(cmd)
+			cfg, issues, err := config.ValidateExisting()
+			if err != nil {
+				return err
+			}
+			if len(issues) != 0 {
+				return a.fail(mode, 2, "validation_error", "config validation failed", issues)
+			}
+			references := config.EnvReferences(cfg)
+			items := make([]map[string]any, 0, len(references))
+			rows := make([][]string, 0, len(references))
+			for _, ref := range references {
+				items = append(items, map[string]any{"name": ref.Name, "set": ref.IsSet})
+				rows = append(rows, []string{ref.Name, strconv.FormatBool(ref.IsSet)})
+			}
+			if mode == "json" {
+				return a.writeJSON(map[string]any{"items": items})
+			}
+			return renderTable(a.stdout, []string{"NAME", "SET"}, rows)
+		},
+	}
 }
 
 func (a *app) newWorklogsCommand() *cobra.Command {
@@ -510,7 +598,7 @@ func (a *app) newWorklogsCommand() *cobra.Command {
 	worklogsCmd.AddCommand(a.newWorklogsContextCommand())
 	worklogsCmd.AddCommand(a.newWorklogsShiftCommand())
 	worklogsCmd.AddCommand(a.newWorklogsApplyCommand())
-	worklogsCmd.AddCommand(a.newWorklogsAddCommand())
+	worklogsCmd.AddCommand(a.newWorklogsAddCommand("add"), a.newWorklogsAddCommand("fit"), a.newWorklogsAddCommand("fill"), a.newWorklogsShowCommand())
 	worklogsCmd.AddCommand(a.newWorklogsUpdateCommand())
 	worklogsCmd.AddCommand(a.newWorklogsAssignCommand())
 	worklogsCmd.AddCommand(a.newWorklogsDeleteCommand())
@@ -548,7 +636,7 @@ func (a *app) newWorklogsListCommand() *cobra.Command {
 		Short:   "List local worklogs",
 		Example: "  workledger worklogs list --today\n  workledger worklogs list --unassigned\n  workledger worklogs list --epic \"SBA-october-work\"\n  workledger worklogs list --epic \"SBA-october-work\" --current-month\n  workledger worklogs list --from 2026-05-14 --to 2026-05-16\n  workledger worklogs list --mon --week-offset -1\n  workledger worklogs list --metadata-path /codex/thread_ids --metadata-value '\"THREAD_ID\"' --output json",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			var metadataFilter *worklogs.MetadataFilter
 			pathSet := cmd.Flags().Changed("metadata-path")
 			valueSet := cmd.Flags().Changed("metadata-value")
@@ -598,6 +686,18 @@ func (a *app) newWorklogsListCommand() *cobra.Command {
 			if cmd.Flags().Changed("epic") {
 				raw.Epic = &epic
 			}
+			if !hasSelector(raw) && !raw.WeekOffsetSet && raw.Epic == nil && !raw.Unassigned && raw.Metadata == nil {
+				raw.Today = true
+			}
+			if mode == "plain" {
+				_, err := service.WalkList(cmd.Context(), effective, raw, func(filters worklogs.EffectiveFilters, item worklogs.LocalWorklog) error {
+					return writePlainRow(a.stdout, plainWorklogRow(item, effective.Location, filters.Fields))
+				})
+				if err != nil {
+					return a.handleWorklogError(mode, effective, err)
+				}
+				return nil
+			}
 			active, effectiveFilters, err := service.List(cmd.Context(), effective, raw)
 			if err != nil {
 				return a.handleWorklogError(mode, effective, err)
@@ -607,6 +707,10 @@ func (a *app) newWorklogsListCommand() *cobra.Command {
 				return a.renderListJSON(effective, raw, effectiveFilters, active)
 			}
 
+			if a.terminalOutput && mode == "table" && len(active) == 0 {
+				_, err := fmt.Fprintln(a.stdout, "No worklogs match.")
+				return err
+			}
 			columns := []string{"id", "issue_key", "started_at", "duration_seconds", "description"}
 			if len(effectiveFilters.Fields) > 0 {
 				columns = effectiveFilters.Fields
@@ -676,7 +780,7 @@ func (a *app) newWorklogsSearchCommand() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		Example: "  workledger worklogs search review --today\n  workledger worklogs search docs --from 2026-05-14 --to 2026-05-16",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, false, "")
 			if err != nil {
 				return err
@@ -720,6 +824,10 @@ func (a *app) newWorklogsSearchCommand() *cobra.Command {
 				return a.renderSearchJSON(effective, args[0], rawFilters, effectiveFilters, normalizedQuery, active)
 			}
 
+			if a.terminalOutput && mode == "table" && len(active) == 0 {
+				_, err := fmt.Fprintln(a.stdout, "No worklogs match.")
+				return err
+			}
 			columns := []string{"id", "issue_key", "started_at", "duration_seconds", "description"}
 			if len(effectiveFilters.Fields) > 0 {
 				columns = effectiveFilters.Fields
@@ -785,7 +893,7 @@ func (a *app) newWorklogsContextCommand() *cobra.Command {
 		Short:   "Inspect planning context for local worklogs",
 		Example: worklogsContextExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, false, "")
 			if err != nil {
 				return err
@@ -903,13 +1011,14 @@ func (a *app) newWorklogsShiftCommand() *cobra.Command {
 	var weekOffset int
 	var by string
 	var dry bool
+	var ifMatch string
 
 	cmd := &cobra.Command{
 		Use:     "shift",
 		Short:   "Shift local worklog timestamps",
 		Example: "  workledger worklogs shift --issue PROJ-123 --today --by 15m\n  workledger worklogs shift --from 2026-05-14 --to 2026-05-16 --by -30m --dry",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, !dry, "worklogs shift")
 			if err != nil {
 				return err
@@ -938,7 +1047,7 @@ func (a *app) newWorklogsShiftCommand() *cobra.Command {
 				To:            to,
 				WeekOffset:    weekOffset,
 				WeekOffsetSet: weekOffsetSet,
-			}, by, dry)
+			}, by, dry, ifMatch)
 			if err != nil {
 				return a.handleWorklogError(mode, effective, err)
 			}
@@ -969,6 +1078,7 @@ func (a *app) newWorklogsShiftCommand() *cobra.Command {
 			}
 
 			if dry {
+				fmt.Fprintln(a.stderr, "Review token:", result.ReviewToken)
 				return renderTable(a.stdout, []string{"ID", "ISSUE", "WINDOW_BEFORE", "WINDOW_AFTER", "DURATION", "DESCRIPTION"}, shiftPreviewRows(result.PreviewItems, effective.Location))
 			}
 
@@ -998,6 +1108,7 @@ func (a *app) newWorklogsShiftCommand() *cobra.Command {
 		WeekOffset:   &weekOffset,
 	}, filterDateWindowHelp)
 	cmd.Flags().StringVar(&by, "by", "", "Signed Go duration, e.g. 15m, 1h30m, -45m")
+	cmd.Flags().StringVar(&ifMatch, "if-match", "", "Require the revision token from a shift preview")
 	cmd.Flags().BoolVar(&dry, "dry", false, "Preview shifted worklogs")
 	return cmd
 }
@@ -1013,33 +1124,40 @@ func (a *app) newWorklogsApplyCommand() *cobra.Command {
 		Short:   "Apply raw batch worklog additions",
 		Example: worklogsApplyExample + "\n\nEach add may include a metadata field with any JSON value.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
-			effective, service, cleanup, err := a.loadService(mode, !dry, "worklogs apply")
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-
+			mode := a.outputMode(cmd)
 			if (filePath == "" && !stdin) || (filePath != "" && stdin) {
 				return a.fail(mode, 2, "validation_error", "apply requires exactly one of file or stdin", nil)
 			}
 
 			var data []byte
-			if stdin {
-				data, err = io.ReadAll(cmd.InOrStdin())
+			var err error
+			if stdin || filePath == "-" {
+				data, err = readPayload(cmd.Context(), cmd.InOrStdin())
 			} else {
 				data, err = os.ReadFile(filePath)
 			}
 			if err != nil {
-				return a.fail(mode, 2, "validation_error", err.Error(), nil)
+				return a.payloadError(mode, err)
 			}
 
 			payload, err := worklogs.ParseRawApplyPayload(data)
 			if err != nil {
-				return a.handleWorklogError(mode, effective, err)
+				return a.payloadError(mode, err)
 			}
 
-			result, err := service.Apply(cmd.Context(), effective, payload, force, dry)
+			effective, store, cleanup, err := a.loadStore(mode, !dry, "worklogs apply", func(cfg config.EffectiveConfig, empty *sqlitestore.Store) error {
+				_, err := worklogs.NewService(empty).Apply(cmd.Context(), cfg, payload, force, true)
+				if err != nil {
+					return a.handleWorklogError(mode, cfg, err)
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+
+			result, err := worklogs.NewService(store).Apply(cmd.Context(), effective, payload, force, dry)
 			if err != nil {
 				return a.handleWorklogError(mode, effective, err)
 			}
@@ -1052,19 +1170,18 @@ func (a *app) newWorklogsApplyCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&filePath, "file", "", "Path to raw apply payload JSON")
+	cmd.Flags().StringVarP(&filePath, "file", "f", "", "Path to raw apply payload JSON")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read raw apply payload JSON from stdin")
 	cmd.Flags().BoolVar(&dry, "dry", false, "Validate without writing")
 	cmd.Flags().BoolVar(&force, "force", false, "Bypass duplicate and overlap validation")
 	return cmd
 }
 
-func (a *app) newWorklogsAddCommand() *cobra.Command {
+func (a *app) newWorklogsAddCommand(name string) *cobra.Command {
 	var issue string
 	var started string
 	var startedUTC string
-	var fit bool
-	var fill bool
+	fit, fill := name == "fit", name == "fill"
 	var overtime bool
 	var today bool
 	var yesterday bool
@@ -1090,18 +1207,40 @@ func (a *app) newWorklogsAddCommand() *cobra.Command {
 	var duration string
 	var description string
 	var dry bool
+	var ifMatch string
 	var force bool
 	var metadataFlags worklogMetadataFlags
 
 	cmd := &cobra.Command{
-		Use:     "add",
+		Use:     name,
 		Short:   "Add a local worklog",
 		Example: worklogsAddExample + "\n  workledger worklogs add --fit --today --duration 20m --description 'Review changes' --metadata-file - --dry < metadata.json",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			metadata, err := metadataFlags.read(cmd)
 			if err != nil {
 				return a.worklogMetadataInputError(mode, err)
+			}
+			prompts := a.newPrompt(cmd.Context(), mode)
+			defer prompts.close()
+			prompted := duration == "" || description == ""
+			duration, err = prompts.require(duration, "duration")
+			if err != nil {
+				return a.fail(mode, 2, "validation_error", err.Error(), nil)
+			}
+			description, err = prompts.require(description, "description")
+			if err != nil {
+				return a.fail(mode, 2, "validation_error", err.Error(), nil)
+			}
+			if started == "" && startedUTC == "" && !fit && !fill {
+				fit = true
+			}
+			if prompted {
+				if command := reusableWorklogCommand(cmd, a.args, duration, description); command != "" {
+					fmt.Fprintln(a.stderr, "Run:", command)
+				} else {
+					fmt.Fprintln(a.stderr, "Next time pass --duration and --description with your metadata input.")
+				}
 			}
 			effective, service, cleanup, err := a.loadService(mode, !dry, "worklogs add")
 			if err != nil {
@@ -1142,6 +1281,7 @@ func (a *app) newWorklogsAddCommand() *cobra.Command {
 				Duration:      duration,
 				Description:   description,
 				Force:         force,
+				IfMatch:       ifMatch,
 			}
 
 			if metadata != nil {
@@ -1168,10 +1308,12 @@ func (a *app) newWorklogsAddCommand() *cobra.Command {
 					}
 					if dry {
 						payload["dry_run"] = true
+						payload["review_token"] = result.ReviewToken
 					}
 					return a.writeJSON(payload)
 				}
 				if dry {
+					fmt.Fprintln(a.stderr, "Review token:", result.ReviewToken)
 					return renderTable(a.stdout, []string{"ISSUE", "WINDOW", "DURATION", "DESCRIPTION"}, activeRows(result.Records, effective.Location, []string{"issue_key", "started_at", "duration_seconds", "description"}, 0))
 				}
 				return renderTable(a.stdout, []string{"ID", "ISSUE", "WINDOW", "DURATION", "DESCRIPTION"}, activeRows(result.Records, effective.Location, []string{"id", "issue_key", "started_at", "duration_seconds", "description"}, 0))
@@ -1195,10 +1337,18 @@ func (a *app) newWorklogsAddCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&issue, "issue", "", "Issue key (optional; empty clears assignment)")
-	cmd.Flags().StringVar(&started, "started", "", localTimestampHelp)
-	cmd.Flags().StringVar(&startedUTC, "started-utc", "", utcTimestampHelp)
-	cmd.Flags().BoolVar(&fit, "fit", false, "Place the full duration in the earliest continuous free slot")
-	cmd.Flags().BoolVar(&fill, "fill", false, "Fill the duration across earliest free slots")
+	if name == "add" {
+		cmd.Flags().StringVar(&started, "started", "", localTimestampHelp)
+		cmd.Flags().StringVar(&startedUTC, "started-utc", "", utcTimestampHelp)
+		cmd.Flags().BoolVar(&fit, "fit", false, "Place the full duration in the earliest continuous free slot")
+		cmd.Flags().BoolVar(&fill, "fill", false, "Fill the duration across earliest free slots")
+		cmd.Flags().Var(cmd.Flags().Lookup("fit").Value, "snap", "Legacy spelling of --fit")
+		cmd.Flags().Lookup("snap").NoOptDefVal = "true"
+		_ = cmd.Flags().MarkHidden("snap")
+	} else {
+		cmd.Short = "Place an activity into free time"
+		cmd.Example = "  workledger worklogs " + name + " --duration 45m --description 'Review changes'\n  workledger worklogs " + name + " --duration 45m --description 'Review changes' --preview --json"
+	}
 	cmd.Flags().BoolVar(&overtime, "overtime", false, "Allow automatic placement to start at or after workday end")
 	addDateWindowFlags(cmd, dateWindowFlagValues{
 		Today:        &today,
@@ -1225,6 +1375,7 @@ func (a *app) newWorklogsAddCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&noLunch, "no-lunch", false, "Disable lunch exclusion for automatic placement")
 	cmd.Flags().StringVar(&duration, "duration", "", "Worklog duration")
 	cmd.Flags().StringVar(&description, "description", "", "Description")
+	cmd.Flags().StringVar(&ifMatch, "if-match", "", "Require the token from an automatic placement preview")
 	cmd.Flags().BoolVar(&dry, "dry", false, "Validate without writing")
 	cmd.Flags().BoolVar(&force, "force", false, "Bypass duplicate and overlap validation")
 	metadataFlags.register(cmd, false)
@@ -1247,7 +1398,7 @@ func (a *app) newWorklogsUpdateCommand() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		Example: worklogsUpdateExample + "\n  workledger worklogs update <id> --metadata null --dry\n  workledger worklogs update <id> --clear-metadata --dry",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			metadata, err := metadataFlags.read(cmd)
 			if err != nil {
 				return a.worklogMetadataInputError(mode, err)
@@ -1355,8 +1506,8 @@ func (a *app) newWorklogsDeleteCommand() *cobra.Command {
 		Args:    cobra.MaximumNArgs(1),
 		Example: "  workledger worklogs delete <id>\n  workledger worklogs delete --from 2026-05-14 --to 2026-05-16 --dry\n  workledger worklogs delete --created-within 15m --dry\n  workledger worklogs delete --created-within 15m --yes",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
-			effective, service, cleanup, err := a.loadService(mode, true, "worklogs delete")
+			mode := a.outputMode(cmd)
+			effective, service, cleanup, err := a.loadService(mode, !dry, "worklogs delete")
 			if err != nil {
 				return err
 			}
@@ -1364,12 +1515,22 @@ func (a *app) newWorklogsDeleteCommand() *cobra.Command {
 
 			weekOffsetSet := cmd.Flags().Changed("week-offset")
 			if len(args) == 1 {
-				if dry || yes || issue != "" || issuePrefix != "" || today || yesterday || monday || tuesday || wednesday || thursday || friday || saturday || sunday || currentWeek || lastWeek || currentMonth || lastMonth || from != "" || to != "" || createdWithin != "" || weekOffsetSet {
+				if yes || issue != "" || issuePrefix != "" || today || yesterday || monday || tuesday || wednesday || thursday || friday || saturday || sunday || currentWeek || lastWeek || currentMonth || lastMonth || from != "" || to != "" || createdWithin != "" || weekOffsetSet {
 					return a.fail(mode, 2, "validation_error", "single delete cannot be combined with batch delete flags", nil)
 				}
 				current, err := service.Show(cmd.Context(), args[0])
 				if err != nil {
 					return a.handleWorklogError(mode, effective, err)
+				}
+				if dry {
+					if mode == "json" {
+						return a.writeJSON(map[string]any{"dry_run": true, "record": includeWorklogMetadata(worklogRecordJSON(current, effective.Location), current.Metadata), "revision": current.Revision})
+					}
+					if mode == "plain" {
+						return writePlainRow(a.stdout, plainWorklogRow(current, effective.Location, nil))
+					}
+					return renderTable(a.stdout, []string{"ID", "ISSUE", "WINDOW", "DURATION", "DESCRIPTION"},
+						activeRows([]worklogs.LocalWorklog{current}, effective.Location, []string{"id", "issue_key", "started_at", "duration_seconds", "description"}, 0))
 				}
 				record, err := service.Delete(cmd.Context(), args[0], current.Revision)
 				if err != nil {
@@ -1387,10 +1548,7 @@ func (a *app) newWorklogsDeleteCommand() *cobra.Command {
 			}
 
 			if dry && yes {
-				return a.fail(mode, 2, "validation_error", "--dry and --yes are mutually exclusive", nil)
-			}
-			if !dry && !yes {
-				return a.fail(mode, 2, "validation_error", "filtered batch delete requires --yes or --dry", nil)
+				return a.fail(mode, 2, "validation_error", "--preview and --yes are mutually exclusive", nil)
 			}
 
 			raw := worklogs.DeleteFilters{
@@ -1494,9 +1652,9 @@ func connectivityExitCodeForClockify(err error) int {
 	var requestErr *clockifyadapter.RequestError
 	if errors.As(err, &requestErr) {
 		if requestErr.StatusCode == http.StatusUnauthorized || requestErr.StatusCode == http.StatusForbidden {
-			return 4
+			return 3
 		}
-		return 5
+		return 1
 	}
 	return 2
 }
@@ -1506,11 +1664,11 @@ func connectivityExitCodeForJiraData(err error) int {
 	if errors.As(err, &requestErr) {
 		switch requestErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return 4
-		case http.StatusNotFound:
 			return 3
+		case http.StatusNotFound:
+			return 4
 		default:
-			return 5
+			return 1
 		}
 	}
 	return 1
@@ -1521,11 +1679,11 @@ func connectivityExitCodeForJiraCloud(err error) int {
 	if errors.As(err, &requestErr) {
 		switch requestErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return 4
-		case http.StatusNotFound:
 			return 3
+		case http.StatusNotFound:
+			return 4
 		default:
-			return 5
+			return 1
 		}
 	}
 	return 1
@@ -1547,11 +1705,11 @@ func totalsExitCodeForJiraData(err error) int {
 	if errors.As(err, &requestErr) {
 		switch requestErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return 4
-		case http.StatusNotFound:
 			return 3
+		case http.StatusNotFound:
+			return 4
 		default:
-			return 5
+			return 1
 		}
 	}
 	return 1
@@ -1577,11 +1735,11 @@ func totalsExitCodeForJiraCloud(err error) int {
 	if errors.As(err, &requestErr) {
 		switch requestErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return 4
-		case http.StatusNotFound:
 			return 3
+		case http.StatusNotFound:
+			return 4
 		default:
-			return 5
+			return 1
 		}
 	}
 	return 1
@@ -1645,7 +1803,7 @@ func (a *app) newIssuesListCommand() *cobra.Command {
 		Short:   "List local issues and lifetime estimate budgets",
 		Example: "  workledger issues list --issue PROJ-123\n  workledger issues list --from 2026-05-14 --to 2026-05-16",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			search, epic = strings.TrimSpace(search), strings.TrimSpace(epic)
 			effective, service, cleanup, err := a.loadService(mode, false, "")
 			if err != nil {
@@ -1795,7 +1953,7 @@ func (a *app) newIssuesRefreshCommand() *cobra.Command {
 		Short:   "Refresh local issue metadata from an adapter",
 		Example: "  workledger issues refresh --adapter jira-cloud --field max-estimate --today\n  workledger issues refresh --adapter jira-data-center --field max-estimate --from 2026-05-14 --to 2026-05-16",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, true, "issues refresh")
 			if err != nil {
 				return err
@@ -1899,7 +2057,7 @@ func (a *app) newTotalsCommand() *cobra.Command {
 		Short:   "Summarize local totals or compare with remote adapter totals",
 		Example: totalsExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 
 			effective, store, cleanup, err := a.loadStore(mode, false, "")
 			if err != nil {
@@ -1908,6 +2066,12 @@ func (a *app) newTotalsCommand() *cobra.Command {
 			defer cleanup()
 
 			weekOffsetSet := cmd.Flags().Changed("week-offset")
+			if !weekOffsetSet && !hasPlanWindowSelection(today, yesterday, tomorrow, monday, tuesday, wednesday, thursday, friday, saturday, sunday, currentWeek, lastWeek, currentMonth, lastMonth, from, to) {
+				today = true
+			}
+			if offline, _ := cmd.Flags().GetBool("offline"); offline && (adapter != "" || instance != "" || routeProfile != "" || effective.File.Clockify != nil || effective.File.JiraCloud != nil || effective.File.JiraData != nil) {
+				return a.fail(mode, 5, "offline", "totals for configured adapters require a tracker connection", nil)
+			}
 			windowFrom, windowTo, err := parsePlanWindow(effective, today, yesterday, tomorrow, monday, tuesday, wednesday, thursday, friday, saturday, sunday, currentWeek, lastWeek, currentMonth, lastMonth, from, to, weekOffset, weekOffsetSet)
 			if err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
@@ -1933,7 +2097,19 @@ func (a *app) newTotalsCommand() *cobra.Command {
 			case "":
 				items, exitCode := service.CollectAll(cmd.Context(), effective, windowFrom, windowTo, opts)
 				if instance != "" && len(items) == 0 {
-					return a.fail(mode, 2, "validation_error", fmt.Sprintf("instance %q not found", instance), nil)
+					return a.fail(mode, 4, "not_found", fmt.Sprintf("adapter instance %q not found", instance), nil)
+				}
+				failed := make([]map[string]any, 0)
+				for _, item := range items {
+					if item.Code != 0 {
+						failed = append(failed, map[string]any{"adapter": item.Adapter, "instance": item.Instance, "status": item.Status, "message": item.Message})
+					}
+				}
+				if len(failed) != 0 && len(failed) == len(items) {
+					return a.fail(mode, exitCode, "totals_failed", fmt.Sprint(failed[0]["message"]), failed)
+				}
+				if mode == "plain" && len(failed) != 0 {
+					items = slices.DeleteFunc(items, func(item totalsCollectionItem) bool { return item.Code != 0 })
 				}
 				if mode == "json" {
 					if err := a.renderAllTotalsJSON(effective, windowFrom, windowTo, items); err != nil {
@@ -1945,7 +2121,13 @@ func (a *app) newTotalsCommand() *cobra.Command {
 					}
 				}
 				if exitCode != 0 {
-					return exitError{code: exitCode}
+					message := "some adapter comparisons failed"
+					if mode != "json" {
+						for _, failure := range failed {
+							message += fmt.Sprintf("\n  %s/%s: %s", failure["adapter"], failure["instance"], singleLineTableCell(fmt.Sprint(failure["message"])))
+						}
+					}
+					return a.fail(mode, 6, "partial_success", message, failed)
 				}
 				return nil
 			case "clockify":
@@ -2199,7 +2381,7 @@ func (a *app) newPlanCommand() *cobra.Command {
 		},
 	}
 
-	planCmd.AddCommand(a.newPlanReconcileCommand())
+	planCmd.AddCommand(a.newPlanReconcileCommand("reconcile"), a.newPlanReconcileCommand("pull"), a.newPlanReconcileCommand("push"))
 	planCmd.AddCommand(a.newPlanShowCommand())
 	planCmd.AddCommand(a.newPlanListCommand())
 	planCmd.AddCommand(a.newPlanApplyCommand())
@@ -2208,7 +2390,7 @@ func (a *app) newPlanCommand() *cobra.Command {
 	return planCmd
 }
 
-func (a *app) newPlanReconcileCommand() *cobra.Command {
+func (a *app) newPlanReconcileCommand(name string) *cobra.Command {
 	var pull bool
 	var push bool
 	var adapters []string
@@ -2234,12 +2416,13 @@ func (a *app) newPlanReconcileCommand() *cobra.Command {
 	var progressMode string
 
 	cmd := &cobra.Command{
-		Use:     "reconcile",
+		Use:     name,
+		Args:    cobra.NoArgs,
 		Short:   "Create a saved reconcile plan",
 		Example: planReconcileExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
-			direction, err := resolveReconcileDirection(pull, push)
+			mode := a.outputMode(cmd)
+			direction, err := resolveReconcileDirection(pull || name == "pull", push || name == "push")
 			if err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
 			}
@@ -2288,12 +2471,12 @@ func (a *app) newPlanReconcileCommand() *cobra.Command {
 					}
 				} else {
 					if result.NoPlan.SkippedUnassignedCount > 0 {
-						fmt.Fprintf(a.stdout, "Skipped %d unassigned worklogs (%s); local only.\n", result.NoPlan.SkippedUnassignedCount, tableDurationMinutes(result.NoPlan.SkippedUnassignedSeconds))
+						fmt.Fprintf(a.stderr, "Skipped %d unassigned worklogs (%s); local only.\n", result.NoPlan.SkippedUnassignedCount, tableDurationMinutes(result.NoPlan.SkippedUnassignedSeconds))
 					}
 					if err := renderReconcileNoPlanTable(a.stdout, *result.NoPlan, effective.Location); err != nil {
 						return err
 					}
-					if err := renderReconcileSkippedTargetsTable(a.stdout, result.SkippedTargets); err != nil {
+					if err := renderReconcileSkippedTargetsTable(a.stderr, result.SkippedTargets); err != nil {
 						return err
 					}
 				}
@@ -2305,7 +2488,7 @@ func (a *app) newPlanReconcileCommand() *cobra.Command {
 
 			plan := *result.Plan
 			if mode != "json" && plan.SkippedUnassignedCount > 0 {
-				fmt.Fprintf(a.stdout, "Skipped %d unassigned worklogs (%s); local only.\n", plan.SkippedUnassignedCount, tableDurationMinutes(plan.SkippedUnassignedSeconds))
+				fmt.Fprintf(a.stderr, "Skipped %d unassigned worklogs (%s); local only.\n", plan.SkippedUnassignedCount, tableDurationMinutes(plan.SkippedUnassignedSeconds))
 			}
 			if mode == "json" {
 				if err := a.writeJSON(planJSON(plan, result.SkippedTargets, result.ProfileSummaries)); err != nil {
@@ -2318,11 +2501,13 @@ func (a *app) newPlanReconcileCommand() *cobra.Command {
 				if err := renderReconcileProfileBreakdownTable(a.stdout, result.ProfileSummaries); err != nil {
 					return err
 				}
-				if err := renderReconcileSkippedTargetsTable(a.stdout, result.SkippedTargets); err != nil {
+				if err := renderReconcileSkippedTargetsTable(a.stderr, result.SkippedTargets); err != nil {
 					return err
 				}
-				if err := renderReconcilePlanNextSteps(a.stdout, plan); err != nil {
-					return err
+				if !a.quiet {
+					if err := renderReconcilePlanNextSteps(a.stderr, plan); err != nil {
+						return err
+					}
 				}
 			}
 			if hasPlanItemsWithStatus(plan.Items, "check_failed") || len(result.SkippedTargets) > 0 {
@@ -2332,8 +2517,12 @@ func (a *app) newPlanReconcileCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&pull, "pull", false, "Create a pull plan")
-	cmd.Flags().BoolVar(&push, "push", false, "Create a push plan")
+	if name == "reconcile" {
+		cmd.Flags().BoolVar(&pull, "pull", false, "Create a pull plan")
+		cmd.Flags().BoolVar(&push, "push", false, "Create a push plan")
+	} else {
+		cmd.Example = "  workledger plan " + name + " --today\n  workledger plan " + name + " --current-week --json"
+	}
 	cmd.Flags().StringArrayVar(&adapters, "adapter", nil, "Adapter family")
 	cmd.Flags().StringArrayVar(&instances, "instance", nil, "Adapter instance allowlist")
 	cmd.Flags().StringVar(&routeProfile, "route-profile", "", "Push route profile")
@@ -2368,7 +2557,7 @@ func (a *app) newPlanShowCommand() *cobra.Command {
 		Short: "Show a saved plan",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, store, cleanup, err := a.loadStore(mode, false, "")
 			if err != nil {
 				return err
@@ -2383,7 +2572,7 @@ func (a *app) newPlanShowCommand() *cobra.Command {
 			plan, err := reconcile.NewService(store).LoadPlan(planID)
 			if err != nil {
 				if errors.Is(err, reconcile.ErrPlanNotFound) {
-					return a.fail(mode, 3, "not_found", "saved plan not found", nil)
+					return a.fail(mode, 4, "not_found", "saved plan not found", nil)
 				}
 				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
 			}
@@ -2394,7 +2583,13 @@ func (a *app) newPlanShowCommand() *cobra.Command {
 				return a.writeJSON(planJSON(plan, nil, nil))
 			}
 
-			return renderPlanShowTable(a.stdout, effective.Location, plan.Items)
+			if err := renderPlanShowTable(a.stdout, effective.Location, plan.Items); err != nil {
+				return err
+			}
+			if mode == "table" {
+				return renderReviewedDeletions(a.stdout, effective.Location, plan.Items)
+			}
+			return nil
 		},
 	}
 
@@ -2426,7 +2621,7 @@ func (a *app) newPlanListCommand() *cobra.Command {
 		Short:   "List saved plans",
 		Example: planListExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, store, cleanup, err := a.loadStore(mode, false, "")
 			if err != nil {
 				return err
@@ -2493,56 +2688,49 @@ func (a *app) newPlanListCommand() *cobra.Command {
 }
 
 func (a *app) newPlanApplyCommand() *cobra.Command {
-	var progressMode string
+	var progressMode, confirm string
 
 	cmd := &cobra.Command{
-		Use:   "apply [plan-id]",
+		Use:   "apply <plan-id>",
 		Short: "Apply a saved plan",
-		Args:  cobra.MaximumNArgs(1),
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, store, cleanup, err := a.loadStore(mode, true, "plan apply")
 			if err != nil {
 				return err
 			}
 			defer cleanup()
 
-			planID := ""
-			if len(args) == 1 {
-				planID = args[0]
+			planID := args[0]
+			service := reconcile.NewService(store)
+			if err := a.checkPlanExecution(cmd, service, planID, confirm, "not_attempted"); err != nil {
+				return err
 			}
 			reporter, err := a.progressReporter(progressMode)
 			if err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
 			}
-			result, err := reconcile.NewService(store).ApplyPlan(cmd.Context(), effective, planID, reconcile.ApplyOptions{Reporter: reporter})
-			if err != nil {
-				if errors.Is(err, context.Canceled) {
-					return exitError{code: 130}
-				}
-				if errors.Is(err, reconcile.ErrPlanNotFound) {
-					return a.fail(mode, 3, "not_found", "saved plan not found", nil)
-				}
-				return a.fail(mode, 2, "validation_error", err.Error(), nil)
-			}
-			return a.renderPlanExecutionResult(mode, result)
+			result, err := service.ApplyPlan(cmd.Context(), effective, planID, a.applyOptions(mode, reporter))
+			return a.completePlanExecution(mode, result, err)
 		},
 	}
 
+	cmd.Flags().StringVar(&confirm, "confirm", "", "Confirm the exact saved plan ID for remote cleanup")
 	cmd.Flags().StringVar(&progressMode, "progress", string(progress.ModeAuto), "Progress mode: auto, bar, plain, or off")
 	return cmd
 }
 
 func (a *app) newPlanRetryCommand() *cobra.Command {
 	var only string
-	var progressMode string
+	var progressMode, confirm string
 
 	cmd := &cobra.Command{
-		Use:   "retry [plan-id]",
+		Use:   "retry <plan-id>",
 		Short: "Retry saved ready plan items",
-		Args:  cobra.MaximumNArgs(1),
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			if only != "failed" && only != "uncertain" {
 				return a.fail(mode, 2, "validation_error", "plan retry requires --only failed or --only uncertain", nil)
 			}
@@ -2553,71 +2741,25 @@ func (a *app) newPlanRetryCommand() *cobra.Command {
 			}
 			defer cleanup()
 
-			planID := ""
-			if len(args) == 1 {
-				planID = args[0]
+			planID := args[0]
+			service := reconcile.NewService(store)
+			if err := a.checkPlanExecution(cmd, service, planID, confirm, only); err != nil {
+				return err
 			}
 
 			reporter, err := a.progressReporter(progressMode)
 			if err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
 			}
-			result, err := reconcile.NewService(store).RetryPlan(cmd.Context(), effective, planID, only, reconcile.ApplyOptions{Reporter: reporter})
-			if err != nil {
-				if errors.Is(err, context.Canceled) {
-					return exitError{code: 130}
-				}
-				if errors.Is(err, reconcile.ErrPlanNotFound) {
-					return a.fail(mode, 3, "not_found", "saved plan not found", nil)
-				}
-				return a.fail(mode, 2, "validation_error", err.Error(), nil)
-			}
-			return a.renderPlanExecutionResult(mode, result)
+			result, err := service.RetryPlan(cmd.Context(), effective, planID, only, a.applyOptions(mode, reporter))
+			return a.completePlanExecution(mode, result, err)
 		},
 	}
 
 	cmd.Flags().StringVar(&only, "only", "", "Retry scope: failed or uncertain")
+	cmd.Flags().StringVar(&confirm, "confirm", "", "Confirm the exact saved plan ID for remote cleanup")
 	cmd.Flags().StringVar(&progressMode, "progress", string(progress.ModeAuto), "Progress mode: auto, bar, plain, or off")
 	return cmd
-}
-
-func (a *app) bootstrapClockifyConfig(ctx context.Context) (*config.ClockifyConfig, error) {
-	return a.bootstrapClockifyConfigFromEnv(ctx, "CLOCKIFY_API_KEY")
-}
-
-func (a *app) currentClockifyUserFromEnv(ctx context.Context, apiKeyEnv string) (*clockifyadapter.User, error) {
-	apiKey := strings.TrimSpace(os.Getenv(apiKeyEnv))
-	if apiKey == "" {
-		return nil, nil
-	}
-
-	client := clockifyadapter.NewClient(apiKey)
-	user, err := client.CurrentUser(ctx)
-	if err != nil {
-		return nil, nil
-	}
-	return &user, nil
-}
-
-func (a *app) bootstrapClockifyConfigFromEnv(ctx context.Context, apiKeyEnv string) (*config.ClockifyConfig, error) {
-	user, err := a.currentClockifyUserFromEnv(ctx, apiKeyEnv)
-	if err != nil || user == nil {
-		return nil, nil
-	}
-
-	workspaceID := user.ActiveWorkspace
-	if workspaceID == "" {
-		workspaceID = user.DefaultWorkspace
-	}
-	if workspaceID == "" || user.ID == "" {
-		return nil, nil
-	}
-
-	return &config.ClockifyConfig{
-		WorkspaceID: workspaceID,
-		UserID:      user.ID,
-		Auth:        config.ClockifyAuthConfig{APIKeyEnv: apiKeyEnv},
-	}, nil
 }
 
 func resolveJiraDataInstanceName(effective config.EffectiveConfig, name string) (string, error) {
@@ -2872,10 +3014,10 @@ func filterPlanItemsByStatus(items []reconcile.PlanItem, status string) []reconc
 }
 
 func renderPlanShowTable(w io.Writer, location *time.Location, items []reconcile.PlanItem) error {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, strings.Join([]string{"TARGET", "PROFILE", "ISSUE", "WINDOW", "STATUS", "ACTION", "COMPARE", "LOCAL", "REMOTE", "MATCH", "CREATE", "DELETE", "EXECUTION"}, "\t"))
+	headers := []string{"TARGET", "PROFILE", "ISSUE", "WINDOW", "STATUS", "ACTION", "COMPARE", "LOCAL", "REMOTE", "MATCH", "CREATE", "DELETE", "EXECUTION"}
+	rows := make([][]string, 0, len(items))
 	for _, item := range items {
-		_, _ = fmt.Fprintln(tw, strings.Join([]string{
+		rows = append(rows, []string{
 			planShowTargetValue(item),
 			planShowProfileValue(item),
 			item.TargetIssue,
@@ -2889,9 +3031,9 @@ func renderPlanShowTable(w io.Writer, location *time.Location, items []reconcile
 			planShowDiffMetricValue(item, item.InspectionSummary.CreateRowCount),
 			planShowDiffMetricValue(item, item.InspectionSummary.DeleteRowCount),
 			item.ExecutionState,
-		}, "\t"))
+		})
 	}
-	return tw.Flush()
+	return renderTable(w, headers, rows)
 }
 
 func planShowTargetValue(item reconcile.PlanItem) string {
@@ -3088,7 +3230,7 @@ func renderReconcileSkippedTargetsTable(w io.Writer, skippedTargets []reconcile.
 }
 
 func renderReconcileProfileBreakdownTable(w io.Writer, summaries []reconcile.ReconcileProfileSummary) error {
-	if len(summaries) == 0 {
+	if _, plain := w.(plainOutput); plain || len(summaries) == 0 {
 		return nil
 	}
 
@@ -3120,7 +3262,14 @@ func renderReconcilePlanNextSteps(w io.Writer, plan reconcile.Plan) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "  workledger plan apply %s\n", plan.ID)
+	confirm := ""
+	for _, item := range plan.Items {
+		if item.PlanDirection == "push" && item.PlanStatus == "ready" && (item.PlannedAction == "replace" || item.PlannedAction == "delete") {
+			confirm = " --confirm " + plan.ID
+			break
+		}
+	}
+	_, err = fmt.Fprintf(w, "  workledger plan apply %s%s\n", plan.ID, confirm)
 	return err
 }
 
@@ -3191,12 +3340,10 @@ func reconcileProfileBreakdownJSON(summaries []reconcile.ReconcileProfileSummary
 	return rows
 }
 
-func (a *app) loadStore(mode string, requireWrite bool, operation string) (config.EffectiveConfig, *sqlitestore.Store, func(), error) {
+func (a *app) loadStore(mode string, requireWrite bool, operation string, checkNew ...func(config.EffectiveConfig, *sqlitestore.Store) error) (config.EffectiveConfig, *sqlitestore.Store, func(), error) {
 	effective, err := config.LoadEffective()
 	if err != nil {
-		if errors.Is(err, config.ErrConfigNotFound) {
-			return config.EffectiveConfig{}, nil, nil, a.fail(mode, 2, "validation_error", "config file does not exist; run workledger init", nil)
-		}
+
 		var validationErr config.ValidationErrors
 		if errors.As(err, &validationErr) {
 			return config.EffectiveConfig{}, nil, nil, a.fail(mode, 2, "validation_error", "config validation failed", validationErr.Issues)
@@ -3219,6 +3366,24 @@ func (a *app) loadStore(mode string, requireWrite bool, operation string) (confi
 		openStore = sqlitestore.OpenExisting
 	}
 	store, err := openStore(effective.SQLitePath)
+	if errors.Is(err, os.ErrNotExist) && effective.UsesDefaultLedger {
+		if requireWrite {
+			for _, check := range checkNew {
+				empty, err := sqlitestore.OpenEmpty()
+				if err != nil {
+					return config.EffectiveConfig{}, nil, nil, a.fail(mode, 1, "unexpected_error", err.Error(), nil)
+				}
+				err = check(effective, empty)
+				_ = empty.Close()
+				if err != nil {
+					return config.EffectiveConfig{}, nil, nil, err
+				}
+			}
+			store, err = sqlitestore.Provision(effective.SQLitePath)
+		} else {
+			store, err = sqlitestore.OpenEmpty()
+		}
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return config.EffectiveConfig{}, nil, nil, a.failSQLiteStoreNotReady(mode)
@@ -3249,7 +3414,7 @@ func (a *app) loadService(mode string, requireWrite bool, operation string) (con
 func (a *app) handleWorklogError(mode string, cfg config.EffectiveConfig, err error) error {
 	switch {
 	case errors.Is(err, worklogs.ErrNotFound):
-		return a.fail(mode, 3, "not_found", "worklog not found", nil)
+		return a.fail(mode, 4, "not_found", "worklog not found", nil)
 	case errors.Is(err, worklogs.ErrValidation), errors.Is(err, worklogs.ErrConflict):
 		var validationErr worklogs.ValidationError
 		if errors.As(err, &validationErr) {
@@ -3260,9 +3425,12 @@ func (a *app) handleWorklogError(mode string, cfg config.EffectiveConfig, err er
 			}
 			details := any(validationErr.Issues)
 			if validationErr.Conflict != nil {
-				details = validationErr.Conflict
+				return a.fail(mode, 5, "conflict", err.Error(), validationErr.Conflict)
 			}
 			return a.fail(mode, 2, "validation_error", err.Error(), details)
+		}
+		if errors.Is(err, worklogs.ErrConflict) || errors.Is(err, worklogs.ErrPlacementChanged) {
+			return a.fail(mode, 5, "conflict", err.Error(), nil)
 		}
 		return a.fail(mode, 2, "validation_error", err.Error(), nil)
 	default:
@@ -3273,7 +3441,7 @@ func (a *app) handleWorklogError(mode string, cfg config.EffectiveConfig, err er
 func (a *app) handleIssuesError(mode string, err error) error {
 	switch {
 	case errors.Is(err, worklogs.ErrIssueMetadataNotFound):
-		return a.fail(mode, 3, "not_found", "issue not found", nil)
+		return a.fail(mode, 4, "not_found", "issue not found", nil)
 	case errors.Is(err, worklogs.ErrValidation):
 		var validationErr worklogs.ValidationError
 		if errors.As(err, &validationErr) {
@@ -3289,11 +3457,11 @@ func (a *app) handleClockifyError(mode string, err error) error {
 	var requestErr *clockifyadapter.RequestError
 	if errors.As(err, &requestErr) {
 		if requestErr.StatusCode == 401 || requestErr.StatusCode == 403 {
-			return a.fail(mode, 4, "auth_error", err.Error(), nil)
+			return a.fail(mode, 3, "auth_error", err.Error(), nil)
 		}
-		return a.fail(mode, 5, "external_error", err.Error(), nil)
+		return a.fail(mode, 1, "external_error", err.Error(), nil)
 	}
-	return a.fail(mode, 5, "external_error", err.Error(), nil)
+	return a.fail(mode, 1, "external_error", err.Error(), nil)
 }
 
 func classifyJiraRequestError(err error) (exitCode int, reason, message string) {
@@ -3311,11 +3479,11 @@ func classifyJiraRequestError(err error) (exitCode int, reason, message string) 
 	}
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return 4, "auth_error", adapter + " authentication failed"
+		return 3, "auth_error", adapter + " authentication failed"
 	case http.StatusNotFound:
-		return 3, "not_found", notFound
+		return 4, "not_found", notFound
 	default:
-		return 5, "remote_error", remoteMessage
+		return 1, "remote_error", remoteMessage
 	}
 }
 
@@ -3444,6 +3612,9 @@ func (a *app) renderTotalsTable(adapter, instance, routeProfile string, details 
 	if err := renderTable(a.stdout, []string{"DATE", "LOCAL", "REMOTE", "DELTA", "STATE"}, rows); err != nil {
 		return err
 	}
+	if _, plain := a.stdout.(plainOutput); plain {
+		return nil
+	}
 	footer := fmt.Sprintf(
 		"\nfrom=%s to=%s timezone=%s",
 		windowFromUTC.In(cfg.Location).Format(time.RFC3339),
@@ -3481,7 +3652,6 @@ func (a *app) renderAllTotalsTable(cfg config.EffectiveConfig, windowFromUTC, wi
 		remoteTotal := ""
 		delta := ""
 		state := ""
-		message := ""
 		if item.Result != nil {
 			localTotal = humanDuration(item.Result.LocalTotalSeconds)
 			remoteTotal = humanDuration(item.Result.RemoteTotalSeconds)
@@ -3492,10 +3662,6 @@ func (a *app) renderAllTotalsTable(cfg config.EffectiveConfig, windowFromUTC, wi
 			state = item.Status
 		} else {
 			state = item.Status
-			message = singleLineTableCell(item.Message)
-		}
-		if item.Result == nil {
-			message = singleLineTableCell(item.Message)
 		}
 		rows = append(rows, []string{
 			item.Adapter,
@@ -3507,10 +3673,9 @@ func (a *app) renderAllTotalsTable(cfg config.EffectiveConfig, windowFromUTC, wi
 			remoteTotal,
 			delta,
 			state,
-			message,
 		})
 	}
-	return renderTable(a.stdout, []string{"ADAPTER", "INSTANCE", "FROM", "TO", "TIMEZONE", "LOCAL", "REMOTE", "DELTA", "STATE", "ERROR"}, rows)
+	return renderTable(a.stdout, []string{"ADAPTER", "INSTANCE", "FROM", "TO", "TIMEZONE", "LOCAL", "REMOTE", "DELTA", "STATE"}, rows)
 }
 
 func singleLineTableCell(value string) string {
@@ -3923,6 +4088,7 @@ func (a *app) renderShiftJSON(raw worklogs.ListFilters, result worklogs.ShiftRes
 
 	payload := map[string]any{
 		"filters":       filters,
+		"review_token":  result.ReviewToken,
 		"dry_run":       result.DryRun,
 		"delta_seconds": result.DeltaSeconds,
 		"matched":       result.Matched,
@@ -3978,42 +4144,24 @@ func (a *app) renderApplyJSON(result worklogs.ApplyResult, location *time.Locati
 }
 
 func (a *app) renderPlanExecutionResult(mode string, result reconcile.ApplyResult) error {
+	if result.FailedCount > 0 && result.AppliedCount == 0 && !result.MixedResult {
+		code, reason := 1, "plan_execution_failed"
+		allPreconditions := len(result.ScopeResults) > 0
+		for _, scope := range result.ScopeResults {
+			allPreconditions = allPreconditions && scope.PreconditionFailed
+		}
+		if allPreconditions {
+			code, reason = 5, "plan_precondition_failed"
+		}
+		return a.reportDiagnostic(mode, commandDiagnostic{Code: reason, ExitCode: code,
+			Message: "no plan scope was applied", Details: planExecutionJSON(result),
+			Run: "workledger plan show " + result.PlanID})
+	}
 	if mode == "json" {
-		payload := map[string]any{
-			"plan_id":              result.PlanID,
-			"applied_count":        result.AppliedCount,
-			"skipped_count":        result.SkippedCount,
-			"failed_count":         result.FailedCount,
-			"unattempted_count":    result.UnattemptedCount,
-			"mixed_result":         result.MixedResult,
-			"noop":                 result.NoOp,
-			"trash_archived_count": result.TrashArchivedCount,
-		}
-		if result.RetryScope != "" {
-			payload["retry_scope"] = result.RetryScope
-		}
-		if len(result.ScopeResults) > 0 {
-			scopeResults := make([]map[string]any, 0, len(result.ScopeResults))
-			for _, item := range result.ScopeResults {
-				scopeResults = append(scopeResults, map[string]any{
-					"plan_item_id":         item.PlanItemID,
-					"scope_label":          item.ScopeLabel,
-					"adapter_family":       item.AdapterFamily,
-					"adapter_instance":     item.AdapterInstance,
-					"execution_state":      item.ExecutionState,
-					"message":              item.Message,
-					"plan_direction":       item.PlanDirection,
-					"planned_action":       item.PlannedAction,
-					"trash_archived_count": item.TrashArchivedCount,
-					"warnings":             item.Warnings,
-				})
-			}
-			payload["scope_results"] = scopeResults
-		}
-		if err := a.writeJSON(payload); err != nil {
+		if err := a.writeJSON(planExecutionJSON(result)); err != nil {
 			return err
 		}
-	} else {
+	} else if mode == "table" {
 		if result.RetryScope != "" {
 			_, _ = fmt.Fprintf(a.stdout, "plan_id=%s retry_scope=%s applied=%d failed=%d skipped=%d mixed_result=%t noop=%t trashed=%d\n", result.PlanID, result.RetryScope, result.AppliedCount, result.FailedCount, result.SkippedCount, result.MixedResult, result.NoOp, result.TrashArchivedCount)
 		} else {
@@ -4021,17 +4169,18 @@ func (a *app) renderPlanExecutionResult(mode string, result reconcile.ApplyResul
 		}
 		for _, item := range result.ScopeResults {
 			if item.ExecutionState == "failed" || item.ExecutionState == "uncertain" {
-				_, _ = fmt.Fprintf(a.stdout, "scope=%s/%s state=%s error=%s\n", item.AdapterInstance, item.ScopeLabel, item.ExecutionState, item.Message)
+				_, _ = fmt.Fprintf(a.stderr, "scope=%s/%s state=%s error=%s\n", item.AdapterInstance, item.ScopeLabel, item.ExecutionState, item.Message)
 			}
 			for _, warning := range item.Warnings {
-				_, _ = fmt.Fprintf(a.stdout, "scope=%s warning=%s\n", item.ScopeLabel, warning)
+				_, _ = fmt.Fprintf(a.stderr, "scope=%s warning=%s\n", item.ScopeLabel, warning)
 			}
 		}
 	}
 
 	switch {
 	case result.MixedResult:
-		return exitError{code: 6}
+		return a.reportDiagnostic(mode, commandDiagnostic{Code: "partial_success", ExitCode: 6,
+			Message: "some plan scopes failed", Details: planExecutionJSON(result), Run: "workledger plan show " + result.PlanID})
 	case result.FailedCount > 0:
 		return exitError{code: 1}
 	default:
@@ -4039,77 +4188,72 @@ func (a *app) renderPlanExecutionResult(mode string, result reconcile.ApplyResul
 	}
 }
 
+func planExecutionJSON(result reconcile.ApplyResult) map[string]any {
+	payload := map[string]any{
+		"plan_id":              result.PlanID,
+		"applied_count":        result.AppliedCount,
+		"skipped_count":        result.SkippedCount,
+		"failed_count":         result.FailedCount,
+		"unattempted_count":    result.UnattemptedCount,
+		"mixed_result":         result.MixedResult,
+		"noop":                 result.NoOp,
+		"trash_archived_count": result.TrashArchivedCount,
+	}
+	if result.RetryScope != "" {
+		payload["retry_scope"] = result.RetryScope
+	}
+	if len(result.ScopeResults) > 0 {
+		scopeResults := make([]map[string]any, 0, len(result.ScopeResults))
+		for _, item := range result.ScopeResults {
+			scopeResults = append(scopeResults, map[string]any{
+				"plan_item_id":         item.PlanItemID,
+				"scope_label":          item.ScopeLabel,
+				"adapter_family":       item.AdapterFamily,
+				"adapter_instance":     item.AdapterInstance,
+				"execution_state":      item.ExecutionState,
+				"message":              item.Message,
+				"plan_direction":       item.PlanDirection,
+				"planned_action":       item.PlannedAction,
+				"trash_archived_count": item.TrashArchivedCount,
+				"warnings":             item.Warnings,
+			})
+		}
+		payload["scope_results"] = scopeResults
+	}
+	return payload
+}
 func (a *app) fail(mode string, code int, errorCode, message string, details any) error {
-	if a.diagnosticsOnStderr {
-		return a.reportDiagnostic(mode, commandDiagnostic{Code: errorCode, ExitCode: code, Message: message, Details: details})
+	switch message {
+	case context.Canceled.Error():
+		return a.reportDiagnostic(mode, commandDiagnostic{Code: "interrupted", ExitCode: 130, Message: "operation was interrupted"})
+	case context.DeadlineExceeded.Error():
+		return a.reportDiagnostic(mode, commandDiagnostic{Code: "timeout", ExitCode: 1, Message: "command timed out"})
 	}
-	a.activityErrorCode = errorCode
-	a.activityErrorMessage = safeActivityErrorMessage(errorCode)
-	if mode == "json" {
-		_ = a.writeJSON(map[string]any{
-			"error": map[string]any{
-				"code":    errorCode,
-				"message": message,
-				"details": detailsOrEmpty(details),
-			},
-		})
-	} else {
-		_, _ = fmt.Fprintln(a.stdout, message)
-	}
-	return exitError{code: code}
+	return a.reportDiagnostic(mode, commandDiagnostic{Code: errorCode, ExitCode: code, Message: message, Details: details})
 }
 
 func (a *app) failSQLiteStoreNotReady(mode string) error {
-	return a.fail(mode, 2, "sqlite_store_not_ready", "SQLite store is not ready; run workledger init.", nil)
+	return a.reportDiagnostic(mode, commandDiagnostic{Code: "sqlite_store_not_ready", ExitCode: 5, Message: "SQLite store is not ready", Run: "workledger init"})
 }
 
 func (a *app) failSQLiteStoreSchemaMismatch(mode string) error {
-	return a.fail(mode, 2, "sqlite_store_schema_mismatch", "SQLite store schema is outdated or mismatched; run workledger init to repair it.", nil)
+	return a.reportDiagnostic(mode, commandDiagnostic{Code: "sqlite_store_schema_mismatch", ExitCode: 5, Message: "SQLite store schema is outdated or mismatched", Run: "workledger init"})
 }
 
 func (a *app) failUnrecoverableSQLite(mode, sqlitePath string) error {
-	message := "Local SQLite store is corrupt or incompatible and cannot be repaired safely."
-	next := "Next step: inspect, replace, or restore the SQLite file, then rerun workledger init."
-	if a.diagnosticsOnStderr {
-		return a.reportDiagnostic(mode, commandDiagnostic{
-			Code: "sqlite_unrecoverable", ExitCode: 1, Message: message + " " + next,
-			Details: map[string]string{"sqlite_path": sqlitePath}, Run: "workledger init",
-		})
-	}
-
-	_, _ = fmt.Fprintf(a.stderr, "%s\nsqlite_path: %s\n%s\n", message, sqlitePath, next)
-	if mode == "json" {
-		_ = a.writeJSON(map[string]any{
-			"reason":      "sqlite_unrecoverable",
-			"message":     message,
-			"sqlite_path": sqlitePath,
-		})
-	}
-	return exitError{code: 1}
+	return a.reportDiagnostic(mode, commandDiagnostic{
+		Code: "sqlite_unrecoverable", ExitCode: 1,
+		Message: fmt.Sprintf("Local SQLite store is corrupt or incompatible and cannot be repaired safely. Inspect, replace, or restore the SQLite file at %s before retrying.", sqlitePath),
+		Details: map[string]string{"sqlite_path": sqlitePath}, Run: "workledger init",
+	})
 }
 
-func (a *app) failLocalStorageNotWritable(mode string, storageErr *sqlitestore.WritableError) error {
-	message := storageErr.Error()
-	next := "Next step: run outside sandbox, move storage.sqlite_path to a writable location, or fix filesystem permissions."
-	if a.diagnosticsOnStderr {
-		return a.reportDiagnostic(mode, commandDiagnostic{
-			Code: "local_storage_not_writable", ExitCode: 1, Message: message + " " + next,
-			Details: map[string]string{"sqlite_path": storageErr.SQLitePath, "parent_dir": storageErr.ParentDir, "operation": storageErr.Operation},
-		})
-	}
-
-	if mode == "json" {
-		_ = a.writeJSON(map[string]any{
-			"reason":      "local_storage_not_writable",
-			"message":     message,
-			"sqlite_path": storageErr.SQLitePath,
-			"parent_dir":  storageErr.ParentDir,
-			"operation":   storageErr.Operation,
-		})
-	} else {
-		_, _ = fmt.Fprintf(a.stdout, "%s\n%s\n", message, next)
-	}
-	return exitError{code: 1}
+func (a *app) failLocalStorageNotWritable(mode string, err *sqlitestore.WritableError) error {
+	return a.reportDiagnostic(mode, commandDiagnostic{
+		Code: "local_storage_not_writable", ExitCode: 3, Message: err.Error(),
+		Details: map[string]string{"sqlite_path": err.SQLitePath, "parent_dir": err.ParentDir, "operation": err.Operation},
+		Run:     "workledger config",
+	})
 }
 
 func (a *app) writeJSON(value any) error {
@@ -4118,13 +4262,20 @@ func (a *app) writeJSON(value any) error {
 	return encoder.Encode(value)
 }
 
-func outputMode(cmd *cobra.Command) string {
-	value, _ := cmd.Flags().GetString("output")
-	return config.DetectOutputMode(value)
-}
-
 func (a *app) progressReporter(raw string) (progress.Reporter, error) {
-	return progressReporterForMode(progress.Mode(raw), isTTYWriter(a.stderr), a.stderr)
+	switch progress.Mode(raw) {
+	case progress.ModeAuto, progress.ModeBar, progress.ModePlain, progress.ModeOff:
+	default:
+		return nil, fmt.Errorf("progress must be one of auto, bar, plain, or off")
+	}
+	if a.quiet || (a.command != nil && a.outputMode(a.command) == "json") {
+		return progress.NewNoopReporter(), nil
+	}
+	interactive := a.progressMode()
+	if !interactive && (raw == string(progress.ModeBar) || raw == string(progress.ModePlain)) {
+		return progress.NewPhaseReporter(a.stderr), nil
+	}
+	return progressReporterForMode(progress.Mode(raw), interactive, a.stderr)
 }
 
 func progressReporterForMode(mode progress.Mode, isTTY bool, w io.Writer) (progress.Reporter, error) {
@@ -4361,6 +4512,14 @@ func tableHeaders(fields []string) []string {
 }
 
 func renderTable(w io.Writer, headers []string, rows [][]string) error {
+	if _, plain := w.(plainOutput); plain {
+		for _, row := range rows {
+			if err := writePlainRow(w, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, strings.Join(headers, "\t"))
 	for _, row := range rows {
@@ -4370,6 +4529,9 @@ func renderTable(w io.Writer, headers []string, rows [][]string) error {
 }
 
 func renderListTotalsFooter(w io.Writer, count int, durationSeconds int, label string) error {
+	if _, plain := w.(plainOutput); plain {
+		return nil
+	}
 	_, err := fmt.Fprintf(w, "\nTotals: %d %s, %s\n", count, label, humanDuration(durationSeconds))
 	return err
 }

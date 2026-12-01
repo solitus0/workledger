@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -16,10 +17,16 @@ func (a *app) newIssuesSetCommand() *cobra.Command {
 	var issue, title, estimate, epic string
 	var clearTitle, clearEstimate, clearEpic bool
 	cmd := &cobra.Command{
-		Use: "set", Short: "Create an issue or change its optional local metadata", Args: cobra.NoArgs,
+		Use: "set <key>", Short: "Create an issue or change its optional local metadata", Args: cobra.MaximumNArgs(1),
 		Example: "  workledger issues set --issue SBAH-1\n  workledger issues set --issue SBAH-2 --title \"Product data lifecycle\" --max-estimate 16h --epic \"Product documents\"\n  workledger issues set --issue SBAH-2 --clear-max-estimate",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mode := a.outputMode(cmd)
+			if len(args) == 1 {
+				if cmd.Flags().Changed("issue") {
+					return a.fail(mode, 2, "validation_error", "supply the issue key once", nil)
+				}
+				issue = args[0]
+			}
 			if (cmd.Flags().Changed("title") && clearTitle) || (cmd.Flags().Changed("max-estimate") && clearEstimate) || (cmd.Flags().Changed("epic") && clearEpic) {
 				return a.fail(mode, 2, "validation_error", "cannot set and clear the same field", nil)
 			}
@@ -57,19 +64,19 @@ func (a *app) newIssuesApplyCommand() *cobra.Command {
 		Use: "apply", Short: "Apply a JSON array of local issue patches", Args: cobra.NoArgs,
 		Example: "  workledger issues apply --file issues.json --dry --output json\n  workledger issues apply --file issues.json",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			if (file == "") == !stdin {
 				return a.fail(mode, 2, "validation_error", "apply requires exactly one of file or stdin", nil)
 			}
 			var data []byte
 			var err error
-			if stdin {
-				data, err = io.ReadAll(cmd.InOrStdin())
+			if stdin || file == "-" {
+				data, err = readPayload(cmd.Context(), cmd.InOrStdin())
 			} else {
 				data, err = os.ReadFile(file)
 			}
 			if err != nil {
-				return a.fail(mode, 2, "validation_error", err.Error(), nil)
+				return a.payloadError(mode, err)
 			}
 			patches, err := worklogs.ParseIssueMetadataPatches(data)
 			if err != nil {
@@ -78,14 +85,14 @@ func (a *app) newIssuesApplyCommand() *cobra.Command {
 			return a.applyIssues(cmd, patches, dry)
 		},
 	}
-	cmd.Flags().StringVar(&file, "file", "", "Path to issue patch JSON")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to issue patch JSON")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read issue patch JSON from stdin")
 	cmd.Flags().BoolVar(&dry, "dry", false, "Validate without writing")
 	return cmd
 }
 
 func (a *app) applyIssues(cmd *cobra.Command, patches []worklogs.IssueMetadataPatch, dry bool) error {
-	mode := outputMode(cmd)
+	mode := a.outputMode(cmd)
 	if err := worklogs.ValidateIssueMetadataPatches(patches); err != nil {
 		return a.fail(mode, 2, "validation_error", err.Error(), nil)
 	}
@@ -106,6 +113,9 @@ func (a *app) applyIssues(cmd *cobra.Command, patches []worklogs.IssueMetadataPa
 	defer cleanup()
 	if err := service.ApplyIssueMetadata(cmd.Context(), patches, dry); err != nil {
 		return a.handleWorklogError(mode, cfg, err)
+	}
+	if dry {
+		return a.previewIssuePatches(cmd, mode, service, patches)
 	}
 	if mode == "json" {
 		return a.writeJSON(map[string]any{"dry_run": dry, "items": patches, "total": len(patches)})
@@ -133,9 +143,6 @@ func (a *app) applyIssues(cmd *cobra.Command, patches []worklogs.IssueMetadataPa
 		}
 		rows = append(rows, []string{patch.IssueKey, title, epic, estimate})
 	}
-	if dry {
-		fmt.Fprintln(a.stdout, "Dry run: no issues written")
-	}
 	return renderTable(a.stdout, []string{"ISSUE", "TITLE", "EPIC", "MANUAL_MAX_ESTIMATE_SECONDS"}, rows)
 }
 
@@ -145,7 +152,7 @@ func (a *app) newIssuesEpicsCommand() *cobra.Command {
 		Use: "epics", Short: "List local epic groups and lifetime estimate budgets", Args: cobra.NoArgs,
 		Example: "  workledger issues epics --issue-prefix SBAH\n  workledger issues epics --search documents --output json",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			search = strings.TrimSpace(search)
 			cfg, service, cleanup, err := a.loadService(mode, false, "")
 			if err != nil {
@@ -245,6 +252,9 @@ func issueSummaryRemaining(summary worklogs.IssueSummary) string {
 }
 
 func renderIssueSummary(w io.Writer, summary worklogs.IssueSummary) error {
+	if _, plain := w.(plainOutput); plain {
+		return nil
+	}
 	if summary.IssueCount == 0 {
 		_, err := fmt.Fprintln(w, "\nTotals: 0 issues, 0m logged; no estimates")
 		return err
@@ -274,4 +284,43 @@ func sortIssueRows(items []worklogs.IssueMetadata) {
 		}
 		return strings.Compare(aNumber, bNumber)
 	})
+}
+
+func (a *app) previewIssuePatches(cmd *cobra.Command, mode string, service *worklogs.Service, patches []worklogs.IssueMetadataPatch) error {
+	keys := make([]string, len(patches))
+	for i, patch := range patches {
+		keys[i] = patch.IssueKey
+	}
+	existing, err := service.LookupIssueMetadata(cmd.Context(), keys)
+	if err != nil {
+		return err
+	}
+	changes := make([]map[string]any, 0, len(patches))
+	rows := make([][]string, 0, len(patches))
+	for _, patch := range patches {
+		item, present := existing[patch.IssueKey]
+		var before any
+		if present {
+			before = map[string]any{"title": item.ManualTitle, "max_estimate_seconds": item.ManualMaxEstimateSeconds, "epic": item.Epic}
+		}
+		title, maxEstimate, epic := emptyToNil(item.ManualTitle), any(item.ManualMaxEstimateSeconds), emptyToNil(item.Epic)
+		if patch.TitleSet {
+			title = patch.Title
+		}
+		if patch.MaxEstimateSet {
+			maxEstimate = patch.MaxEstimateSeconds
+		}
+		if patch.EpicSet {
+			epic = patch.Epic
+		}
+		after := map[string]any{"title": title, "max_estimate_seconds": maxEstimate, "epic": epic}
+		changes = append(changes, map[string]any{"issue_key": patch.IssueKey, "before": before, "after": after})
+		beforeJSON, _ := json.Marshal(before)
+		afterJSON, _ := json.Marshal(after)
+		rows = append(rows, []string{patch.IssueKey, string(beforeJSON), string(afterJSON)})
+	}
+	if mode == "json" {
+		return a.writeJSON(map[string]any{"dry_run": true, "items": patches, "total": len(patches), "changes": changes})
+	}
+	return renderTable(a.stdout, []string{"ISSUE", "BEFORE", "AFTER"}, rows)
 }

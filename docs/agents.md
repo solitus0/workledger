@@ -9,11 +9,11 @@ Workledger is an agent-friendly CLI. Agents can read local planning context, pre
 After the [quick start](../README.md#quick-start), inspect the local ledger and available time:
 
 ```sh
-workledger worklogs list --today --output json
-workledger worklogs context --today --output json
+workledger worklogs list --today --json
+workledger worklogs context --today --json
 ```
 
-Use `--dry` on supported mutations before writing. JSON results stay on stdout while diagnostics and progress go to stderr. [Batch payloads](cli.md#batch-worklogs) accept a file or stdin; [exit codes](cli.md#output-and-exit-codes) distinguish success, input failures, partial results, and other outcomes. Remote changes follow [reconcile → review → apply](synchronization.md).
+Use `--preview` on supported mutations before writing. JSON results stay on stdout while diagnostics and progress go to stderr. [Batch payloads](cli.md#batch-worklogs) accept a file or stdin; [exit codes](cli.md#output-and-exit-codes) distinguish success, input failures, partial results, and other outcomes. Remote changes follow [reconcile → review → apply](synchronization.md).
 
 The optional skills below package guided workflows around these commands.
 

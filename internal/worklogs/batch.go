@@ -2,7 +2,9 @@ package worklogs
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,7 @@ type ShiftResult struct {
 	Matched      int
 	DryRun       bool
 	PreviewItems []ShiftPreviewItem
+	ReviewToken  string
 	Items        []LocalWorklog
 }
 
@@ -72,7 +75,7 @@ func ParseRawApplyPayload(data []byte) (RawApplyPayload, error) {
 	return payload, nil
 }
 
-func (s *Service) Shift(ctx context.Context, cfg config.EffectiveConfig, filters ListFilters, by string, dryRun bool) (ShiftResult, error) {
+func (s *Service) Shift(ctx context.Context, cfg config.EffectiveConfig, filters ListFilters, by string, dryRun bool, expectedToken ...string) (ShiftResult, error) {
 	if !hasExplicitSelector(filters) {
 		return ShiftResult{}, ValidationError{Issues: []ValidationIssue{{Field: "shift", Message: "requires at least one selector"}}}
 	}
@@ -91,8 +94,13 @@ func (s *Service) Shift(ctx context.Context, cfg config.EffectiveConfig, filters
 	if err != nil {
 		return ShiftResult{}, err
 	}
+	token := reviewToken(matched, deltaSeconds)
+	if len(expectedToken) > 0 && expectedToken[0] != "" && expectedToken[0] != token {
+		return ShiftResult{}, fmt.Errorf("%w: selected worklogs changed; run with --preview again", ErrConflict)
+	}
 	if len(matched) == 0 {
-		return ShiftResult{}, ErrNotFound
+		return ShiftResult{Filters: effective, DeltaSeconds: deltaSeconds, DryRun: dryRun, ReviewToken: token,
+			PreviewItems: []ShiftPreviewItem{}, Items: []LocalWorklog{}}, nil
 	}
 
 	all, err := s.listActive(ctx, EffectiveFilters{})
@@ -141,6 +149,7 @@ func (s *Service) Shift(ctx context.Context, cfg config.EffectiveConfig, filters
 		Matched:      len(matched),
 		DryRun:       dryRun,
 		PreviewItems: previews,
+		ReviewToken:  token,
 		Items:        shifted,
 	}
 	if dryRun {
@@ -437,4 +446,14 @@ func conflictValidation(attempted LocalWorklog, conflicting LocalWorklog, locati
 		sqlitestore.RFC3339UTC(conflicting.StartedAtUTC.Add(time.Duration(conflicting.DurationSeconds) * time.Second)),
 	}}
 	return ValidationError{Conflict: detail}
+}
+
+func reviewToken(items []LocalWorklog, delta int) string {
+	hash := sha256.New()
+	encoder := json.NewEncoder(hash)
+	_ = encoder.Encode(delta)
+	for _, item := range items {
+		_ = encoder.Encode([]any{item.ID, item.Revision, item.IssueKey, item.StartedAtUTC.UTC(), item.DurationSeconds, item.Description, item.Metadata})
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }

@@ -61,7 +61,7 @@ func TestIssuesCLISetApplyListAndDiscovery(t *testing.T) {
 		t.Fatal(result)
 	}
 	result = runCLI(t, "issues", "list", "--issue", "SBAH-4", "--output", "json")
-	if result.code != 3 {
+	if result.code != 4 {
 		t.Fatalf("dry run created metadata: %#v", result)
 	}
 	file := filepath.Join(t.TempDir(), "metadata.json")
@@ -215,7 +215,7 @@ func TestIssuesCLIAutoCreationClearingAndRemovedCommand(t *testing.T) {
 	if result := runCLI(t, append(args, "--dry")...); result.code != 0 {
 		t.Fatal(result)
 	}
-	if result := runCLI(t, "issues", "list", "--issue", "NEW-1", "--output", "json"); result.code != 3 {
+	if result := runCLI(t, "issues", "list", "--issue", "NEW-1", "--output", "json"); result.code != 4 {
 		t.Fatalf("dry worklog created issue: %#v", result)
 	}
 	result := runCLI(t, args...)

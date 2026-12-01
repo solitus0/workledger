@@ -114,7 +114,7 @@ func TestCompletedRemoteOutcomeRetainedWhenPersistenceFails(t *testing.T) {
 	err := s.recordPushExecutionOutcome(&summary, pushExecutionOutcome{
 		item:     PlanItem{ID: "scope", PlanID: "plan", TargetAdapterFamily: "jira-cloud", TargetAdapterInstance: "company"},
 		executed: true, finalState: "succeeded", applyMessage: "remote write confirmed",
-	}, progress.NewNoopReporter(), 1, 1)
+	}, ApplyOptions{Reporter: progress.NewNoopReporter()}, 1, 1)
 	if err == nil || summary.appliedCount != 1 || len(summary.scopeResults) != 1 || len(summary.scopeResults[0].Warnings) != 1 {
 		t.Fatalf("known remote result lost after persistence failure: %+v, %v", summary, err)
 	}

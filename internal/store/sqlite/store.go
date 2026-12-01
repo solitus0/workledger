@@ -1432,3 +1432,49 @@ func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
+
+// OpenEmpty provides the empty ledger view without provisioning files on disk.
+func OpenEmpty() (*Store, error) {
+	db, err := sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	store := &Store{db: db}
+	if err := store.ensureSchema(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+// Provision initializes a missing ledger without running the explicit repair path.
+func Provision(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".workledger-bootstrap-*")
+	if err != nil {
+		return nil, err
+	}
+	temp := file.Name()
+	defer func() {
+		_ = os.Remove(temp)
+		_ = os.Remove(temp + "-wal")
+		_ = os.Remove(temp + "-shm")
+	}()
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	store, _, err := bootstrap(temp, false, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Link(temp, path); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	return OpenExisting(path)
+}

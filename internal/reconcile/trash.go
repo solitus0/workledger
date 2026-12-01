@@ -133,30 +133,6 @@ func normalizeDeletedJiraCloudRows(issueKey string, scope []jiracloud.Worklog) [
 	return rows
 }
 
-func normalizeDeletedClockifyRows(entries []clockify.TimeEntry, tagsByID map[string]clockify.Tag, fallbackIssueKey string) []model.Row {
-	valid, _ := clockify.NormalizeEntries(entries, tagsByID)
-	rows := make([]model.Row, 0, len(entries))
-	seen := make(map[string]struct{}, len(entries))
-	for _, row := range valid {
-		if row.IssueKey == "" {
-			row.IssueKey = fallbackIssueKey
-		}
-		rows = append(rows, row)
-		seen[row.SourceRowID] = struct{}{}
-	}
-	for _, entry := range entries {
-		if _, ok := seen[entry.ID]; ok {
-			continue
-		}
-		row, ok := fallbackClockifyTrashRow(entry, fallbackIssueKey)
-		if !ok {
-			continue
-		}
-		rows = append(rows, row)
-	}
-	return sortRows(rows)
-}
-
 func fallbackClockifyTrashRow(entry clockify.TimeEntry, issueKey string) (model.Row, bool) {
 	if entry.TimeInterval.Start == "" || entry.TimeInterval.End == "" {
 		return model.Row{}, false
@@ -192,20 +168,24 @@ func deleteRemoteClockifyEntries(ctx context.Context, client clockifyClient, wor
 	return nil
 }
 
-func deleteRemoteJiraDataWorklogs(ctx context.Context, client jiraDataClient, issueKey string, scope []jiradatacenter.Worklog) error {
-	for _, remote := range scope {
-		if err := client.DeleteWorklog(ctx, issueKey, remote.ID); err != nil {
-			return err
+// deleteReviewedRows keeps local evidence for every deletion the adapter
+// confirmed, including when a later deletion or the command itself fails.
+func deleteReviewedRows[T any](ctx context.Context, s *Service, item PlanItem, rows []scopedRemoteRow[T], result *pushApplyResult, remove func(T) error) error {
+	var deleteErr error
+	for _, row := range rows {
+		if deleteErr = remove(row.raw); deleteErr != nil {
+			break
+		}
+		result.deletedRows = append(result.deletedRows, row.row)
+	}
+	if len(result.deletedRows) != 0 {
+		archiveContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		count, err := s.archiveRemoteTrashRows(archiveContext, item, result.deletedRows)
+		result.trashArchivedCount += count
+		if err != nil {
+			result.warnings = append(result.warnings, archiveWarning(item.TargetAdapterFamily, len(result.deletedRows), err))
 		}
 	}
-	return nil
-}
-
-func deleteRemoteJiraCloudWorklogs(ctx context.Context, client jiraCloudClient, issueKey string, scope []jiracloud.Worklog) error {
-	for _, remote := range scope {
-		if err := client.DeleteWorklog(ctx, issueKey, remote.ID); err != nil {
-			return err
-		}
-	}
-	return nil
+	return deleteErr
 }

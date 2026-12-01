@@ -59,13 +59,13 @@ func TestVersionLongFlagWithoutConfig(t *testing.T) {
 	}
 }
 
-func TestVersionShortFlagJSONWithoutConfig(t *testing.T) {
+func TestVerboseVersionJSONWithoutConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
 
-	code := Run(context.Background(), []string{"-v", "--output", "json"}, stdout, stderr)
+	code := Run(context.Background(), []string{"version", "-v", "--output", "json"}, stdout, stderr)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d, stderr=%s", code, stderr.String())
 	}
@@ -186,10 +186,10 @@ func TestWorklogsAddRejectsFullISOLocalTimestampWithExplicitFormatHint(t *testin
 	if result.code != 2 {
 		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stdout, "started must use YYYY-MM-DDTHH:MM") {
+	if !strings.Contains(result.stderr, "started must use YYYY-MM-DDTHH:MM") {
 		t.Fatalf("expected explicit started format hint, got stdout=%s stderr=%s", result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stdout, "time must use HH:MM, e.g. 09:00") {
+	if !strings.Contains(result.stderr, "time must use HH:MM, e.g. 09:00") {
 		t.Fatalf("expected explicit HH:MM hint, got stdout=%s stderr=%s", result.stdout, result.stderr)
 	}
 }
@@ -229,7 +229,7 @@ func TestWorklogsAddSemanticWeekdayErrorListsAcceptedGrammar(t *testing.T) {
 		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 	want := "date must use YYYY-MM-DD, today, yesterday, tomorrow, mon, tue, wed, thu, fri, sat, sun, +Nd, or -Nd"
-	if !strings.Contains(result.stdout, want) {
+	if !strings.Contains(result.stderr, want) {
 		t.Fatalf("expected semantic date grammar %q, got stdout=%s stderr=%s", want, result.stdout, result.stderr)
 	}
 }
@@ -246,20 +246,16 @@ func TestWorklogsContextRejectsInvalidDayStartWithExample(t *testing.T) {
 	if result.code != 2 {
 		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stdout, "time must use HH:MM, e.g. 09:00") {
+	if !strings.Contains(result.stderr, "time must use HH:MM, e.g. 09:00") {
 		t.Fatalf("expected explicit clock format hint, got stdout=%s stderr=%s", result.stdout, result.stderr)
 	}
 }
 
-func TestStatusWithoutConfigReportsValidationFailure(t *testing.T) {
+func TestStatusWithoutConfigReportsDefaultLedger(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-
-	result := runCLI(t, "status")
-	if result.code != 2 {
-		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
-	}
-	if !strings.Contains(result.stdout, "config validation failed") {
-		t.Fatalf("expected validation failure in stdout, got stdout=%s stderr=%s", result.stdout, result.stderr)
+	result := runCLI(t, "status", "--json")
+	if result.code != 0 || !strings.Contains(result.stdout, "default ledger is empty") {
+		t.Fatalf("status on empty machine: %+v", result)
 	}
 }
 
@@ -308,7 +304,7 @@ func TestTUICommandMapsUnexpectedFailureToExit1(t *testing.T) {
 	})
 
 	result := runCLI(t, "tui")
-	if result.code != 1 || !strings.Contains(result.stdout, "render failed") {
+	if result.code != 1 || !strings.Contains(result.stderr, "render failed") {
 		t.Fatalf("expected exit 1, got %d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 }
@@ -337,10 +333,10 @@ func TestWorklogsListRejectsMissingSQLiteStoreWithInitGuidance(t *testing.T) {
 	writeConfigWithUTC(t)
 
 	result := runCLI(t, "worklogs", "list", "--today")
-	if result.code != 2 {
-		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
+	if result.code != 5 {
+		t.Fatalf("expected a storage precondition error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stdout, "SQLite store is not ready; run workledger init.") {
+	if !strings.Contains(result.stderr, "Run: workledger init") {
 		t.Fatalf("expected sqlite init guidance, got stdout=%s stderr=%s", result.stdout, result.stderr)
 	}
 }
@@ -353,17 +349,17 @@ func TestTrashListRejectsOutdatedSQLiteStoreBeforeRuntimeSQL(t *testing.T) {
 	seedLegacySQLiteStoreMissingTrashTable(t, sqlitePath)
 
 	result := runCLI(t, "trash", "list", "--today", "--output", "json")
-	if result.code != 2 {
-		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
+	if result.code != 5 {
+		t.Fatalf("expected a storage precondition error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if strings.Contains(result.stdout, "no such table") {
+	if strings.Contains(result.stderr, "no such table") {
 		t.Fatalf("expected startup validation failure, got %s", result.stdout)
 	}
-	payload := decodeErrorPayload(t, result.stdout)
+	payload := decodeErrorPayload(t, result.stderr)
 	if payload["code"] != "sqlite_store_schema_mismatch" {
 		t.Fatalf("expected sqlite_store_schema_mismatch, got %s", result.stdout)
 	}
-	if payload["message"] != "SQLite store schema is outdated or mismatched; run workledger init to repair it." {
+	if payload["message"] != "SQLite store schema is outdated or mismatched" {
 		t.Fatalf("unexpected message %s", result.stdout)
 	}
 }
@@ -376,17 +372,17 @@ func TestPlanApplyRejectsOutdatedSQLiteStoreBeforeRuntimeSQL(t *testing.T) {
 	seedLegacySQLiteStoreMissingSavedPlanItemDeliveryKey(t, sqlitePath)
 
 	result := runCLI(t, "plan", "apply", "plan-legacy", "--output", "json")
-	if result.code != 2 {
-		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
+	if result.code != 5 {
+		t.Fatalf("expected a storage precondition error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if strings.Contains(result.stdout, "no such column") {
+	if strings.Contains(result.stderr, "no such column") {
 		t.Fatalf("expected startup validation failure, got %s", result.stdout)
 	}
-	payload := decodeErrorPayload(t, result.stdout)
+	payload := decodeErrorPayload(t, result.stderr)
 	if payload["code"] != "sqlite_store_schema_mismatch" {
 		t.Fatalf("expected sqlite_store_schema_mismatch, got %s", result.stdout)
 	}
-	if payload["message"] != "SQLite store schema is outdated or mismatched; run workledger init to repair it." {
+	if payload["message"] != "SQLite store schema is outdated or mismatched" {
 		t.Fatalf("unexpected message %s", result.stdout)
 	}
 }
@@ -405,18 +401,9 @@ func TestWorklogsListKeepsDedicatedUnrecoverableSQLiteFailure(t *testing.T) {
 		t.Fatalf("expected exit 1, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	payload := decodeJSONMap(t, []byte(result.stdout))
-	if payload["reason"] != "sqlite_unrecoverable" {
-		t.Fatalf("expected sqlite_unrecoverable reason, got %#v", payload["reason"])
-	}
-	if payload["message"] != "Local SQLite store is corrupt or incompatible and cannot be repaired safely." {
-		t.Fatalf("unexpected message %#v", payload["message"])
-	}
-	if payload["sqlite_path"] != sqlitePath {
-		t.Fatalf("expected sqlite_path %s, got %#v", sqlitePath, payload["sqlite_path"])
-	}
-	if !strings.Contains(result.stderr, "sqlite_path: "+sqlitePath) {
-		t.Fatalf("expected stderr diagnostic path, got %s", result.stderr)
+	diagnostic := decodeJSONMap(t, []byte(result.stderr))["error"].(map[string]any)
+	if result.stdout != "" || diagnostic["code"] != "sqlite_unrecoverable" || diagnostic["details"].(map[string]any)["sqlite_path"] != sqlitePath {
+		t.Fatalf("unexpected SQLite diagnostics: %+v", result)
 	}
 }
 
@@ -433,7 +420,7 @@ func TestInitValidateAndListEmptyForToday(t *testing.T) {
 		t.Fatalf("config failed: code=%d stdout=%s stderr=%s", configResult.code, configResult.stdout, configResult.stderr)
 	}
 	configPayload := decodeJSONMap(t, []byte(configResult.stdout))
-	if configPayload["local_timezone"] != "Europe/Vilnius" {
+	if configPayload["local_timezone"] != nil {
 		t.Fatalf("expected effective local_timezone, got %#v", configPayload["local_timezone"])
 	}
 	if configPayload["daily_minimum_quota_seconds"] != float64(28800) {
@@ -460,25 +447,15 @@ func TestInitValidateAndListEmptyForToday(t *testing.T) {
 	}
 }
 
-func TestInitTableOutputShowsBootstrapPathsAndNextSteps(t *testing.T) {
+func TestInitTableOutputShowsBootstrapPaths(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CLOCKIFY_API_KEY", "")
-
-	result := runCLI(t, "init")
-	if result.code != 0 {
-		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
+	result := runCLI(t, "init", "--output", "table")
+	cfg, err := config.LoadEffective()
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	expected := fmt.Sprintf(
-		"Local worklogs are ready.\n\nConfig:\n  Status: created new config\n  Path: %s\n\nClockify:\n  Status: not auto-configured from CLOCKIFY_API_KEY\n\nDatabase:\n  Path: %s\n\nNext:\n  workledger worklogs add\n\nOptional adapter setup:\n  workledger setup jira-cloud --instance <name>\n  workledger setup jira-data-center --instance <name>\n  workledger setup clockify\n\nInspect anytime:\n  workledger config\n",
-		filepath.Join(os.Getenv("HOME"), ".config", "workledger", "config.yaml"),
-		filepath.Join(os.Getenv("HOME"), ".local", "share", "workledger", "worklogs.db"),
-	)
-	if result.stdout != expected {
-		t.Fatalf("unexpected init stdout\nexpected:\n%s\ngot:\n%s", expected, result.stdout)
-	}
-	if result.stderr != "" {
-		t.Fatalf("expected empty stderr, got %s", result.stderr)
+	if result.code != 0 || result.stderr != "" || !strings.Contains(result.stdout, cfg.ConfigPath) || !strings.Contains(result.stdout, cfg.SQLitePath) {
+		t.Fatalf("init output: %+v", result)
 	}
 }
 
@@ -495,29 +472,17 @@ func TestInitTableOutputExplicitlyReportsReusedExistingConfig(t *testing.T) {
 	if second.code != 0 {
 		t.Fatalf("second init failed: code=%d stdout=%s stderr=%s", second.code, second.stdout, second.stderr)
 	}
-	if !strings.Contains(second.stdout, "Status: reused existing valid config") {
+	if !strings.Contains(second.stdout, "reused existing valid config") {
 		t.Fatalf("expected reused config status in stdout, got %s", second.stdout)
-	}
-	if !strings.Contains(second.stdout, "Clockify:\n  Status: kept existing config") {
-		t.Fatalf("expected reused clockify status in stdout, got %s", second.stdout)
 	}
 }
 
-func TestWorklogsListRequiresTimeSelector(t *testing.T) {
+func TestWorklogsListDefaultsToToday(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	writeConfigWithUTC(t)
-
-	result := runCLI(t, "init", "--output", "json")
-	if result.code != 0 {
-		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
-	}
-
-	list := runCLI(t, "worklogs", "list", "--output", "json")
-	if list.code != 2 {
-		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", list.code, list.stdout, list.stderr)
-	}
-	if !strings.Contains(list.stdout, "requires at least one time selector") && !strings.Contains(list.stderr, "requires at least one time selector") {
-		t.Fatalf("expected time selector validation message, got stdout=%s stderr=%s", list.stdout, list.stderr)
+	bare := runCLI(t, "worklogs", "list", "--json")
+	today := runCLI(t, "worklogs", "list", "--today", "--json")
+	if bare.code != 0 || today.code != 0 || bare.stdout != today.stdout {
+		t.Fatalf("default list %+v, today %+v", bare, today)
 	}
 }
 
@@ -530,7 +495,10 @@ func TestInitWithoutClockifyAPIKeyWritesCommentedTemplate(t *testing.T) {
 		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	configPath := filepath.Join(os.Getenv("HOME"), ".config", "workledger", "config.yaml")
+	configPath, err := config.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatalf("read config: %v", err)
@@ -577,10 +545,10 @@ func TestInitRejectsCorruptSQLiteWithDedicatedMessage(t *testing.T) {
 	if !strings.Contains(result.stderr, "Local SQLite store is corrupt or incompatible and cannot be repaired safely.") {
 		t.Fatalf("expected unrecoverable sqlite message, got %s", result.stderr)
 	}
-	if !strings.Contains(result.stderr, "sqlite_path: "+sqlitePath) {
+	if !strings.Contains(result.stderr, sqlitePath) {
 		t.Fatalf("expected sqlite path in stderr, got %s", result.stderr)
 	}
-	if !strings.Contains(result.stderr, "inspect, replace, or restore the SQLite file") {
+	if !strings.Contains(result.stderr, "Inspect, replace, or restore the SQLite file") {
 		t.Fatalf("expected next-step guidance, got %s", result.stderr)
 	}
 }
@@ -612,169 +580,9 @@ func TestInitRejectsIncompatibleSQLiteWithDedicatedJSONPayload(t *testing.T) {
 		t.Fatalf("expected exit 1, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	payload := decodeJSONMap(t, []byte(result.stdout))
-	if len(payload) != 3 {
-		t.Fatalf("expected exact json payload keys, got %#v", payload)
-	}
-	if payload["reason"] != "sqlite_unrecoverable" {
-		t.Fatalf("expected sqlite_unrecoverable reason, got %#v", payload["reason"])
-	}
-	if payload["message"] != "Local SQLite store is corrupt or incompatible and cannot be repaired safely." {
-		t.Fatalf("unexpected message %#v", payload["message"])
-	}
-	if payload["sqlite_path"] != sqlitePath {
-		t.Fatalf("expected sqlite_path %s, got %#v", sqlitePath, payload["sqlite_path"])
-	}
-	if !strings.Contains(result.stderr, "sqlite_path: "+sqlitePath) {
-		t.Fatalf("expected stderr diagnostic path, got %s", result.stderr)
-	}
-}
-
-func TestInitWithClockifyAPIKeyPersistsActiveClockifyConfig(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	server := newClockifyTestServer(t)
-	defer server.Close()
-
-	originalBaseURL := clockifyadapter.BaseURL
-	clockifyadapter.BaseURL = server.URL
-	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
-	t.Setenv("CLOCKIFY_API_KEY", "clockify-key")
-
-	result := runCLI(t, "init", "--output", "json")
-	if result.code != 0 {
-		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
-	}
-
-	configPath := filepath.Join(os.Getenv("HOME"), ".config", "workledger", "config.yaml")
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	content := string(data)
-	if !bytes.Contains(data, []byte("local_timezone: Europe/Vilnius\n")) {
-		t.Fatalf("expected default timezone block, got %s", content)
-	}
-	if !strings.Contains(content, "worklogs:\n  minimum_duration_seconds: 900\n  # daily_minimum_quota_seconds is for workledger worklogs context\n  daily_minimum_quota_seconds: 28800\n  # day_start and day_end are used for context analysis and automatic worklog placement\n  day_start: 08:00\n  day_end: 17:00\n  # daily_lunch is used for context analysis and automatic worklog placement\n  daily_lunch: 12:00-12:45\n") {
-		t.Fatalf("expected daily quota config block, got %s", content)
-	}
-	if !strings.Contains(content, "clockify:\n  workspace_id: ws-active\n  user_id: user-1\n  auth:\n    api_key_env: CLOCKIFY_API_KEY\n  # project_mapping:\n  #   issue_prefixes:\n  #     WEB: App Project\n  #   default_project: Default Project # fallback project when no issue prefix matches\n  #   create_issue_tag_if_missing: true # automation default; create missing issue tags on push\n") {
-		t.Fatalf("expected active clockify config, got %s", content)
-	}
-	if !strings.Contains(content, "# jira_cloud:\n#   instances:\n#     product:\n#       base_url: https://example.atlassian.net\n") {
-		t.Fatalf("expected commented jira cloud reference, got %s", content)
-	}
-	if !strings.Contains(content, "# jira_data_center:\n#   instances:\n#     internal:\n#       base_url: https://jira.example.com\n") {
-		t.Fatalf("expected commented jira data center reference, got %s", content)
-	}
-	if bytes.Contains(data, []byte("clockify-key")) {
-		t.Fatalf("expected active clockify config, got %s", content)
-	}
-
-	table := runCLI(t, "init")
-	if table.code != 0 {
-		t.Fatalf("table init failed: code=%d stdout=%s stderr=%s", table.code, table.stdout, table.stderr)
-	}
-	if !strings.Contains(table.stdout, "Clockify:\n  Status: kept existing config") {
-		t.Fatalf("expected reused clockify status after bootstrap, got %s", table.stdout)
-	}
-}
-
-func TestInitTableOutputReportsClockifyAutoConfiguredFromDiscoveredEnv(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	server := newClockifyTestServer(t)
-	defer server.Close()
-
-	originalBaseURL := clockifyadapter.BaseURL
-	clockifyadapter.BaseURL = server.URL
-	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
-	t.Setenv("CLOCKIFY_API_KEY", "clockify-key")
-
-	result := runCLI(t, "init")
-	if result.code != 0 {
-		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
-	}
-	if !strings.Contains(result.stdout, "Clockify:\n  Status: auto-configured from discovered CLOCKIFY_API_KEY") {
-		t.Fatalf("expected auto-configured clockify status in stdout, got %s", result.stdout)
-	}
-}
-
-func TestInitWithClockifyAPIKeySkipsClockifyConfigWhenLookupFails(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/user" {
-			t.Fatalf("unexpected request path %s", r.URL.Path)
-		}
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer server.Close()
-
-	originalBaseURL := clockifyadapter.BaseURL
-	clockifyadapter.BaseURL = server.URL
-	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
-	t.Setenv("CLOCKIFY_API_KEY", "clockify-key")
-
-	result := runCLI(t, "init", "--output", "json")
-	if result.code != 0 {
-		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
-	}
-
-	configPath := filepath.Join(os.Getenv("HOME"), ".config", "workledger", "config.yaml")
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	content := string(data)
-	if !bytes.Contains(data, []byte("local_timezone: Europe/Vilnius\n")) {
-		t.Fatalf("expected default timezone block, got %s", content)
-	}
-	if bytes.Contains(data, []byte("\nclockify:\n")) {
-		t.Fatalf("expected no active clockify block, got %s", content)
-	}
-	if !strings.Contains(content, "# clockify:\n#   workspace_id: your-workspace-id\n#   user_id: your-user-id\n#   auth:\n#     api_key_env: CLOCKIFY_API_KEY\n#   project_mapping:\n") {
-		t.Fatalf("expected commented clockify scaffold fallback, got %s", content)
-	}
-	if !strings.Contains(content, "# jira_cloud:\n#   instances:\n#     product:\n#       base_url: https://example.atlassian.net\n") {
-		t.Fatalf("expected commented jira cloud reference, got %s", content)
-	}
-}
-
-func TestInitWithClockifyAPIKeySkipsClockifyConfigWhenLookupIsIncomplete(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/user" {
-			t.Fatalf("unexpected request path %s", r.URL.Path)
-		}
-		_, _ = w.Write([]byte(`{"id":"","activeWorkspace":"","defaultWorkspace":""}`))
-	}))
-	defer server.Close()
-
-	originalBaseURL := clockifyadapter.BaseURL
-	clockifyadapter.BaseURL = server.URL
-	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
-	t.Setenv("CLOCKIFY_API_KEY", "clockify-key")
-
-	result := runCLI(t, "init", "--output", "json")
-	if result.code != 0 {
-		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
-	}
-
-	configPath := filepath.Join(os.Getenv("HOME"), ".config", "workledger", "config.yaml")
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	content := string(data)
-	if !bytes.Contains(data, []byte("local_timezone: Europe/Vilnius\n")) {
-		t.Fatalf("expected default timezone block, got %s", content)
-	}
-	if bytes.Contains(data, []byte("\nclockify:\n")) {
-		t.Fatalf("expected no active clockify block, got %s", content)
-	}
-	if !strings.Contains(content, "# clockify:\n#   workspace_id: your-workspace-id\n#   user_id: your-user-id\n#   auth:\n#     api_key_env: CLOCKIFY_API_KEY\n#   project_mapping:\n") {
-		t.Fatalf("expected commented clockify scaffold fallback, got %s", content)
-	}
-	if !strings.Contains(content, "# jira_data_center:\n#   instances:\n#     internal:\n#       base_url: https://jira.example.com\n") {
-		t.Fatalf("expected commented jira data center reference, got %s", content)
+	diagnostic := decodeJSONMap(t, []byte(result.stderr))["error"].(map[string]any)
+	if result.stdout != "" || diagnostic["code"] != "sqlite_unrecoverable" || diagnostic["details"].(map[string]any)["sqlite_path"] != sqlitePath {
+		t.Fatalf("unexpected SQLite diagnostics: %+v", result)
 	}
 }
 
@@ -838,9 +646,9 @@ func TestSetupJiraCloudTableOutputShowsEnvVarAndVerifyHint(t *testing.T) {
 		t.Fatalf("setup failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	expected := "Add this environment variable before running adapter commands:\n\nexport WORKLEDGER_JIRA_TOKEN=...\n\nThen verify:\n  workledger status\n"
-	if result.stdout != expected {
-		t.Fatalf("unexpected setup stdout\nexpected:\n%s\ngot:\n%s", expected, result.stdout)
+	expected := "Add this environment variable before running adapter commands:\n\nexport WORKLEDGER_JIRA_TOKEN=...\n\nThen verify:\n  workledger status check\n"
+	if result.stderr != expected {
+		t.Fatalf("unexpected setup stderr\nexpected:\n%s\ngot:\n%s", expected, result.stderr)
 	}
 }
 
@@ -848,14 +656,15 @@ func TestSetupJiraCloudPromptsOnTTY(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	writeConfigWithUTC(t)
 
-	originalTTY := isTTYReader
+	originalTTY, originalWriter := isTTYReader, isTTYWriter
+	isTTYWriter = func(io.Writer) bool { return true }
 	isTTYReader = func(io.Reader) bool { return true }
-	defer func() { isTTYReader = originalTTY }()
+	defer func() { isTTYReader, isTTYWriter = originalTTY, originalWriter }()
 
 	result := runCLIWithInput(t,
 		"product\nhttps://example.atlassian.net\nuser@example.com\nWORKLEDGER_JIRA_TOKEN\nAAPP\n",
 		"setup", "jira-cloud",
-		"--output", "json",
+		"--interactive", "--output", "json",
 	)
 	if result.code != 0 {
 		t.Fatalf("prompted setup failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
@@ -871,14 +680,15 @@ func TestSetupJiraDataCenterPromptsOnTTY(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	writeConfigWithUTC(t)
 
-	originalTTY := isTTYReader
+	originalTTY, originalWriter := isTTYReader, isTTYWriter
+	isTTYWriter = func(io.Writer) bool { return true }
 	isTTYReader = func(io.Reader) bool { return true }
-	defer func() { isTTYReader = originalTTY }()
+	defer func() { isTTYReader, isTTYWriter = originalTTY, originalWriter }()
 
 	result := runCLIWithInput(t,
 		"ito\nhttps://jira.example.com\nWORKLEDGER_JIRA_DC_TOKEN\nAAPP\n",
 		"setup", "jira-data-center",
-		"--output", "json",
+		"--interactive", "--output", "json",
 	)
 	if result.code != 0 {
 		t.Fatalf("prompted setup failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
@@ -905,109 +715,21 @@ func TestSetupJiraDataCenterTableOutputShowsEnvVarAndVerifyHint(t *testing.T) {
 		t.Fatalf("setup failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	expected := "Add this environment variable before running adapter commands:\n\nexport WORKLEDGER_JIRA_DC_ITO_TOKEN=...\n\nThen verify:\n  workledger status\n"
-	if result.stdout != expected {
-		t.Fatalf("unexpected setup stdout\nexpected:\n%s\ngot:\n%s", expected, result.stdout)
+	expected := "Add this environment variable before running adapter commands:\n\nexport WORKLEDGER_JIRA_DC_ITO_TOKEN=...\n\nThen verify:\n  workledger status check\n"
+	if result.stderr != expected {
+		t.Fatalf("unexpected setup stderr\nexpected:\n%s\ngot:\n%s", expected, result.stderr)
 	}
 }
 
-func TestSetupClockifyUsesDefaultEnvAndBootstrapLookup(t *testing.T) {
+func TestSetupClockifyUsesDefaultEnvWithExplicitIDs(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	writeConfigWithUTC(t)
-
-	server := newClockifyTestServer(t)
-	defer server.Close()
-
-	originalBaseURL := clockifyadapter.BaseURL
-	clockifyadapter.BaseURL = server.URL
-	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
-	t.Setenv("CLOCKIFY_API_KEY", "clockify-key")
-
-	result := runCLI(t, "setup", "clockify", "--output", "json")
+	t.Setenv("CLOCKIFY_API_KEY", "fixture")
+	result := runCLI(t, "setup", "clockify", "--workspace-id", "workspace", "--user-id", "person", "--json")
 	if result.code != 0 {
-		t.Fatalf("setup clockify failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
+		t.Fatalf("explicit setup: %+v", result)
 	}
-
-	payload := decodeJSONMap(t, []byte(result.stdout))
-	if payload["workspace_id"] != "ws-active" || payload["user_id"] != "user-1" {
-		t.Fatalf("unexpected setup payload %s", result.stdout)
-	}
-
-	configPath := filepath.Join(os.Getenv("HOME"), ".config", "workledger", "config.yaml")
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	content := string(data)
-	if !strings.Contains(content, "clockify:\n  workspace_id: ws-active\n  user_id: user-1\n  auth:\n    api_key_env: CLOCKIFY_API_KEY\n") {
-		t.Fatalf("expected bootstrapped clockify block, got %s", content)
-	}
-	if strings.Contains(content, "clockify-key") {
-		t.Fatalf("unexpected inline secret in config: %s", content)
-	}
-}
-
-func TestSetupClockifyUsesDefaultWorkspaceFallback(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	writeConfigWithUTC(t)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/user" {
-			t.Fatalf("unexpected request path %s", r.URL.Path)
-		}
-		_, _ = w.Write([]byte(`{"id":"user-1","activeWorkspace":"","defaultWorkspace":"ws-default"}`))
-	}))
-	defer server.Close()
-
-	originalBaseURL := clockifyadapter.BaseURL
-	clockifyadapter.BaseURL = server.URL
-	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
-	t.Setenv("CLOCKIFY_API_KEY", "clockify-key")
-
-	result := runCLI(t, "setup", "clockify", "--output", "json")
-	if result.code != 0 {
-		t.Fatalf("setup clockify failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
-	}
-
-	payload := decodeJSONMap(t, []byte(result.stdout))
-	if payload["workspace_id"] != "ws-default" || payload["user_id"] != "user-1" {
-		t.Fatalf("unexpected setup payload %s", result.stdout)
-	}
-}
-
-func TestSetupClockifyPromptsForMissingIDAfterLookupOnTTY(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	writeConfigWithUTC(t)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/user" {
-			t.Fatalf("unexpected request path %s", r.URL.Path)
-		}
-		_, _ = w.Write([]byte(`{"id":"user-1","activeWorkspace":"","defaultWorkspace":""}`))
-	}))
-	defer server.Close()
-
-	originalBaseURL := clockifyadapter.BaseURL
-	clockifyadapter.BaseURL = server.URL
-	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
-	t.Setenv("CLOCKIFY_API_KEY", "clockify-key")
-
-	originalTTY := isTTYReader
-	isTTYReader = func(io.Reader) bool { return true }
-	defer func() { isTTYReader = originalTTY }()
-
-	result := runCLIWithInput(t,
-		"manual-workspace\n",
-		"setup", "clockify",
-		"--output", "json",
-	)
-	if result.code != 0 {
-		t.Fatalf("prompted setup clockify failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
-	}
-
-	payload := decodeJSONMap(t, []byte(result.stdout))
-	if payload["workspace_id"] != "manual-workspace" || payload["user_id"] != "user-1" {
-		t.Fatalf("unexpected setup payload %s", result.stdout)
+	if decodeJSONMap(t, []byte(result.stdout))["api_key_env"] != "CLOCKIFY_API_KEY" {
+		t.Fatalf("default env: %s", result.stdout)
 	}
 }
 
@@ -1032,7 +754,7 @@ func TestSetupClockifyFailsWithoutTTYWhenLookupIncomplete(t *testing.T) {
 	if result.code != 2 {
 		t.Fatalf("expected setup clockify validation failure, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stdout, "workspace-id is required") {
+	if !strings.Contains(result.stderr, "--workspace-id is required") {
 		t.Fatalf("expected workspace-id validation error, got stdout=%s stderr=%s", result.stdout, result.stderr)
 	}
 }
@@ -1049,7 +771,7 @@ func TestSetupClockifyUsesCustomAPIKeyEnv(t *testing.T) {
 	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
 	t.Setenv("CUSTOM_CLOCKIFY_KEY", "clockify-key")
 
-	result := runCLI(t, "setup", "clockify", "--api-key-env", "CUSTOM_CLOCKIFY_KEY", "--output", "json")
+	result := runCLI(t, "setup", "clockify", "--workspace-id", "ws-active", "--user-id", "user-1", "--api-key-env", "CUSTOM_CLOCKIFY_KEY", "--output", "json")
 	if result.code != 0 {
 		t.Fatalf("setup clockify failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
@@ -1113,10 +835,6 @@ func TestRemovedDebugCommandsAndFlagsAreRejected(t *testing.T) {
 	}
 
 	for _, args := range [][]string{
-		{"config", "validate"},
-		{"config", "env"},
-		{"config", "summary"},
-		{"doctor"},
 		{"status", "--all"},
 		{"status", "--local"},
 		{"status", "--env"},
@@ -1166,7 +884,7 @@ func TestRoutingListAndRouteExplainJSON(t *testing.T) {
 	}
 }
 
-func TestStatusDefaultRunsConnectivity(t *testing.T) {
+func TestStatusCheckRunsConnectivity(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	setClockifyTestEnv(t)
 	server := newClockifyTestServer(t)
@@ -1178,7 +896,7 @@ func TestStatusDefaultRunsConnectivity(t *testing.T) {
 	sqlitePath := filepath.Join(os.Getenv("HOME"), ".local", "share", "workledger", "worklogs.db")
 	writeConfigContent(t, "default_output: table\nlocal_timezone: UTC\nstorage:\n  sqlite_path: "+sqlitePath+"\nworklogs:\n  minimum_duration_seconds: 900\nclockify:\n  workspace_id: ws-active\n  user_id: user-1\n  auth:\n    api_key_env: WORKLEDGER_TEST_CLOCKIFY_API_KEY\n")
 
-	result := runCLI(t, "status", "--output", "json")
+	result := runCLI(t, "status", "check", "--output", "json")
 	if result.code != 0 {
 		t.Fatalf("status failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
@@ -1231,15 +949,19 @@ func TestStatusReportsUnwritableLocalStorage(t *testing.T) {
 		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	sqlitePath := filepath.Join(os.Getenv("HOME"), ".local", "share", "workledger", "worklogs.db")
+	cfg, err := config.LoadEffective()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlitePath := cfg.SQLitePath
 	setReadOnly(t, filepath.Dir(sqlitePath), 0o500)
 
-	result := runCLI(t, "status", "--output", "json")
-	if result.code != 1 {
+	result := runCLI(t, "status", "check", "--output", "json")
+	if result.code != 3 {
 		t.Fatalf("expected storage failure, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	items := statusItems(t, result.stdout)
+	items := statusItems(t, result.stderr)
 	for _, item := range items {
 		if item["category"] == "local" && item["target"] == "storage" {
 			if item["status"] != "error" || !strings.Contains(item["message"].(string), "cannot write local ledger") {
@@ -1258,16 +980,21 @@ func TestWorklogsAddReturnsLocalStorageNotWritable(t *testing.T) {
 		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	sqlitePath := filepath.Join(os.Getenv("HOME"), ".local", "share", "workledger", "worklogs.db")
+	cfg, err := config.LoadEffective()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlitePath := cfg.SQLitePath
 	setReadOnly(t, sqlitePath, 0o400)
 
 	result := runCLI(t, "worklogs", "add", "--issue", "ABC-123", "--started-utc", "2026-05-03T06:00:00Z", "--duration", "1h", "--description", "Blocked write", "--output", "json")
-	if result.code != 1 {
+	if result.code != 3 {
 		t.Fatalf("expected local storage failure, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	payload := decodeJSONMap(t, []byte(result.stdout))
-	if payload["reason"] != "local_storage_not_writable" {
+	diagnostic := decodeErrorPayload(t, result.stderr)
+	payload := diagnostic["details"].(map[string]any)
+	if diagnostic["code"] != "local_storage_not_writable" {
 		t.Fatalf("expected local_storage_not_writable, got %s", result.stdout)
 	}
 	if payload["sqlite_path"] != sqlitePath {
@@ -1449,8 +1176,8 @@ func TestWorklogsAddDryConflictLeavesRowsUnchanged(t *testing.T) {
 	}
 
 	conflict := runCLI(t, "worklogs", "add", "--issue", "ABC-124", "--started-utc", "2026-05-03T06:30:00Z", "--duration", "1h", "--description", "Overlap", "--dry", "--output", "json")
-	if conflict.code != 2 {
-		t.Fatalf("expected dry conflict exit 2, got code=%d stdout=%s stderr=%s", conflict.code, conflict.stdout, conflict.stderr)
+	if conflict.code != 5 {
+		t.Fatalf("expected dry conflict exit 5, got code=%d stdout=%s stderr=%s", conflict.code, conflict.stdout, conflict.stderr)
 	}
 	if countActiveCLIWorklogs(t) != 1 {
 		t.Fatalf("expected conflicting dry add to leave row count unchanged")
@@ -1510,18 +1237,13 @@ func TestWorklogsAddRejectsInvalidPlacementCombinations(t *testing.T) {
 		t.Fatalf("init failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	missingPlacement := runCLI(t, "worklogs", "add", "--issue", "ABC-123", "--duration", "1h", "--description", "No placement", "--output", "json")
-	if missingPlacement.code != 2 {
-		t.Fatalf("expected validation exit 2, got code=%d stdout=%s stderr=%s", missingPlacement.code, missingPlacement.stdout, missingPlacement.stderr)
-	}
-
 	automaticOnly := runCLI(t, "worklogs", "add", "--issue", "ABC-123", "--started", "2026-05-03T09:00", "--today", "--duration", "1h", "--description", "Bad flags", "--output", "json")
 	if automaticOnly.code != 2 {
 		t.Fatalf("expected validation exit 2, got code=%d stdout=%s stderr=%s", automaticOnly.code, automaticOnly.stdout, automaticOnly.stderr)
 	}
 
 	manualOvertime := runCLI(t, "worklogs", "add", "--issue", "ABC-123", "--started", "2026-05-03T09:00", "--overtime", "--duration", "1h", "--description", "Bad flags", "--output", "json")
-	if manualOvertime.code != 2 || !strings.Contains(manualOvertime.stdout, "overtime requires fit or fill") {
+	if manualOvertime.code != 2 || !strings.Contains(manualOvertime.stderr, "overtime requires fit or fill") {
 		t.Fatalf("expected overtime validation failure, code=%d stdout=%s stderr=%s", manualOvertime.code, manualOvertime.stdout, manualOvertime.stderr)
 	}
 
@@ -1529,7 +1251,7 @@ func TestWorklogsAddRejectsInvalidPlacementCombinations(t *testing.T) {
 	if weekOffsetAutomaticOnly.code != 2 {
 		t.Fatalf("expected validation exit 2, got code=%d stdout=%s stderr=%s", weekOffsetAutomaticOnly.code, weekOffsetAutomaticOnly.stdout, weekOffsetAutomaticOnly.stderr)
 	}
-	if !strings.Contains(weekOffsetAutomaticOnly.stdout, "date-window and workday flags require fit or fill") {
+	if !strings.Contains(weekOffsetAutomaticOnly.stderr, "date-window and workday flags require fit or fill") {
 		t.Fatalf("expected automatic-only validation failure, stdout=%s stderr=%s", weekOffsetAutomaticOnly.stdout, weekOffsetAutomaticOnly.stderr)
 	}
 
@@ -1539,8 +1261,8 @@ func TestWorklogsAddRejectsInvalidPlacementCombinations(t *testing.T) {
 	}
 
 	snap := runCLI(t, "worklogs", "add", "--issue", "ABC-123", "--snap", "--today", "--duration", "1h", "--description", "Removed", "--output", "json")
-	if snap.code == 0 || !strings.Contains(snap.stderr+snap.stdout, "unknown flag: --snap") {
-		t.Fatalf("expected --snap to be rejected, code=%d stdout=%s stderr=%s", snap.code, snap.stdout, snap.stderr)
+	if snap.code != 0 || !strings.Contains(snap.stdout, "records") {
+		t.Fatalf("legacy --snap alias: %+v", snap)
 	}
 }
 
@@ -1708,7 +1430,7 @@ func TestWorklogsAddOvertimeRestoresPostEndPlacement(t *testing.T) {
 	}
 
 	blocked := runCLI(t, "worklogs", "add", "--issue", "ABC-124", "--fit", "--from", "2026-05-03", "--to", "2026-05-03", "--duration", "2h", "--description", "Overflow", "--dry", "--output", "json")
-	if blocked.code != 2 || !strings.Contains(blocked.stdout, "use --overtime to allow placement starting at or after day_end") {
+	if blocked.code != 2 || !strings.Contains(blocked.stderr, "use --overtime to allow placement starting at or after day_end") {
 		t.Fatalf("expected overtime suggestion, code=%d stdout=%s stderr=%s", blocked.code, blocked.stdout, blocked.stderr)
 	}
 
@@ -1768,8 +1490,8 @@ func TestClockifyMappingsValidateWarningsAndMissingProject(t *testing.T) {
 	missingProjectConfig := "default_output: table\nlocal_timezone: UTC\nstorage:\n  sqlite_path: " + sqlitePath + "\nworklogs:\n  minimum_duration_seconds: 900\nclockify:\n  workspace_id: ws-active\n  user_id: user-1\n  auth:\n    api_key_env: WORKLEDGER_TEST_CLOCKIFY_API_KEY\n  project_mapping:\n    issue_prefixes:\n      AAPP: Missing Project\njira_cloud:\n  instances:\n    product:\n      base_url: https://cloud.example\n      auth:\n        email: user@example.com\n        token_env: WORKLEDGER_TEST_JIRA_CLOUD_TOKEN\n      routing:\n        profiles:\n          default:\n            issue_prefixes:\n              - AAPP\n"
 	writeConfigContent(t, missingProjectConfig)
 	missing := runCLI(t, "clockify", "mappings", "validate", "--output", "json")
-	if missing.code != 3 {
-		t.Fatalf("expected missing project exit 3, got code=%d stdout=%s stderr=%s", missing.code, missing.stdout, missing.stderr)
+	if missing.code != 4 || missing.stdout != "" {
+		t.Fatalf("expected missing project exit 4, got code=%d stdout=%s stderr=%s", missing.code, missing.stdout, missing.stderr)
 	}
 }
 
@@ -1793,7 +1515,7 @@ func TestAuthCommandsFailWhenSecretEnvIsMissing(t *testing.T) {
 		if result.code != 2 {
 			t.Fatalf("expected validation error for %v, got code=%d stdout=%s stderr=%s", args, result.code, result.stdout, result.stderr)
 		}
-		if !strings.Contains(result.stdout, "clockify.auth.api_key_env") && !strings.Contains(result.stderr, "clockify.auth.api_key_env") {
+		if !strings.Contains(result.stderr, "clockify.auth.api_key_env") && !strings.Contains(result.stderr, "WORKLEDGER_TEST_CLOCKIFY_API_KEY_MISSING") {
 			t.Fatalf("expected missing env field in output for %v, got stdout=%s stderr=%s", args, result.stdout, result.stderr)
 		}
 	}
@@ -1845,7 +1567,7 @@ func TestStatusConnectivityReturnsIdentityMessagesAcrossConfiguredFamilies(t *te
 	clockifyadapter.BaseURL = clockifyServer.URL
 	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
 
-	result := runCLI(t, "status", "--output", "json")
+	result := runCLI(t, "status", "check", "--output", "json")
 	if result.code != 0 {
 		t.Fatalf("status failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
@@ -1872,7 +1594,7 @@ func TestStatusConnectivitySkipsUnconfiguredFamilies(t *testing.T) {
 	defer server.Close()
 	writeConfigWithUTCAndStatusAdapters(t, false, map[string]string{"product": server.URL}, nil)
 
-	result := runCLI(t, "status", "--output", "json")
+	result := runCLI(t, "status", "check", "--output", "json")
 	if result.code != 0 {
 		t.Fatalf("status failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
@@ -1904,12 +1626,12 @@ func TestStatusConnectivityContinuesRenderingWhenOneAdapterFails(t *testing.T) {
 	clockifyadapter.BaseURL = clockifyServer.URL
 	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
 
-	result := runCLI(t, "status", "--output", "json")
-	if result.code != 4 {
-		t.Fatalf("expected auth exit 4 with rendered output, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
+	result := runCLI(t, "status", "check", "--output", "json")
+	if result.code != 3 {
+		t.Fatalf("expected auth exit 3 with rendered output, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	connectivity := connectivityItems(statusItems(t, result.stdout))
+	connectivity := connectivityItems(statusItems(t, result.stderr))
 	if len(connectivity) != 3 {
 		t.Fatalf("expected 3 connectivity items, got %s", result.stdout)
 	}
@@ -1928,7 +1650,7 @@ func TestStatusConnectivityReturnsNoItemsWhenNoAdaptersConfigured(t *testing.T) 
 	t.Setenv("HOME", t.TempDir())
 	writeConfigWithUTC(t)
 
-	result := runCLI(t, "status", "--output", "json")
+	result := runCLI(t, "status", "check", "--output", "json")
 	if result.code != 0 {
 		t.Fatalf("status failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
@@ -1939,15 +1661,12 @@ func TestStatusConnectivityReturnsNoItemsWhenNoAdaptersConfigured(t *testing.T) 
 	}
 }
 
-func TestDoctorCommandIsRejected(t *testing.T) {
+func TestDoctorAliasStillWorks(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-
-	result := runCLI(t, "doctor")
-	if result.code == 0 {
-		t.Fatalf("expected removed doctor command to fail")
-	}
-	if !strings.Contains(result.stderr, "unknown command") && !strings.Contains(result.stdout, "unknown command") {
-		t.Fatalf("expected unknown command output, got stdout=%s stderr=%s", result.stdout, result.stderr)
+	doctor := runCLI(t, "doctor", "--json")
+	check := runCLI(t, "status", "check", "--json")
+	if doctor.code != 0 || doctor.stdout != check.stdout {
+		t.Fatalf("doctor %+v, status check %+v", doctor, check)
 	}
 }
 
@@ -1961,7 +1680,7 @@ func TestStatusConnectivityJiraRowsAreSortedByInstanceName(t *testing.T) {
 
 	writeConfigWithUTCAndStatusAdapters(t, false, map[string]string{"zeta": jiraCloudServer.URL, "alpha": jiraCloudServer.URL}, map[string]string{"ops": jiraDataServer.URL, "core": jiraDataServer.URL})
 
-	result := runCLI(t, "status", "--output", "json")
+	result := runCLI(t, "status", "check", "--output", "json")
 	if result.code != 0 {
 		t.Fatalf("status failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
@@ -2007,12 +1726,12 @@ func TestStatusConnectivityClockifyFailsWhenTagsReadFails(t *testing.T) {
 	clockifyadapter.BaseURL = server.URL
 	defer func() { clockifyadapter.BaseURL = originalBaseURL }()
 
-	result := runCLI(t, "status", "--output", "json")
-	if result.code != 4 {
+	result := runCLI(t, "status", "check", "--output", "json")
+	if result.code != 3 {
 		t.Fatalf("expected auth failure, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	connectivity := connectivityItems(statusItems(t, result.stdout))
+	connectivity := connectivityItems(statusItems(t, result.stderr))
 	if len(connectivity) != 1 || connectivity[0]["status"] != "error" || !strings.Contains(connectivity[0]["message"].(string), "401 Unauthorized") {
 		t.Fatalf("expected tags auth failure, got %s", result.stdout)
 	}
@@ -2253,8 +1972,8 @@ func TestTotalsBareContinuesRenderingWhenOneAdapterFails(t *testing.T) {
 	}
 
 	totals := runCLI(t, "totals", "--from", "2026-04-02", "--to", "2026-04-02", "--output", "json")
-	if totals.code != 4 {
-		t.Fatalf("expected auth exit 4, got code=%d stdout=%s stderr=%s", totals.code, totals.stdout, totals.stderr)
+	if totals.code != 6 {
+		t.Fatalf("expected partial-success exit 6, got code=%d stdout=%s stderr=%s", totals.code, totals.stdout, totals.stderr)
 	}
 	items := totalsItems(t, totals.stdout)
 	if len(items) != 3 {
@@ -2273,10 +1992,10 @@ func TestTotalsBareContinuesRenderingWhenOneAdapterFails(t *testing.T) {
 
 	table := runCLI(t, "totals", "--from", "2026-04-02", "--to", "2026-04-02")
 	lines := strings.Split(strings.TrimSpace(table.stdout), "\n")
-	if table.code != 4 || len(lines) != 4 {
-		t.Fatalf("expected auth exit 4 and three instance rows, got exit %d and %d lines", table.code, len(lines))
+	if table.code != 6 || len(lines) != 4 {
+		t.Fatalf("expected partial-success exit 6 and three instance rows, got exit %d and %d lines", table.code, len(lines))
 	}
-	if !strings.HasSuffix(lines[2], "auth_error  "+authMessage) ||
+	if !strings.HasSuffix(lines[2], "auth_error") || !strings.Contains(table.stderr, authMessage) ||
 		!strings.HasPrefix(lines[1], "clockify") || !strings.HasPrefix(lines[3], "jira-data-center") {
 		t.Fatal("expected successful instance rows alongside a concise Jira Cloud error")
 	}
@@ -2333,8 +2052,8 @@ func TestTotalsBareTableFlattensMultilineErrorsIntoSingleRow(t *testing.T) {
 	}
 
 	totals := runCLI(t, "totals", "--from", "2026-04-02", "--to", "2026-04-02")
-	if totals.code != 4 {
-		t.Fatalf("expected auth exit 4, got code=%d stdout=%s stderr=%s", totals.code, totals.stdout, totals.stderr)
+	if totals.code != 6 {
+		t.Fatalf("expected partial-success exit 6, got code=%d stdout=%s stderr=%s", totals.code, totals.stdout, totals.stderr)
 	}
 	if strings.Count(totals.stdout, "\n") != 3 {
 		t.Fatalf("expected header plus two data rows, stdout=%q", totals.stdout)
@@ -2348,8 +2067,8 @@ func TestTotalsBareTableFlattensMultilineErrorsIntoSingleRow(t *testing.T) {
 	if strings.Contains(totals.stdout, "\"errorMessages\": [\n") {
 		t.Fatalf("expected multiline error body to be flattened, stdout=%q", totals.stdout)
 	}
-	if !strings.Contains(totals.stdout, "jira cloud request failed: 403 Forbidden: You're unable to access content because your IP address is not listed in the IP allowlist. Contact your admin for help.") {
-		t.Fatalf("expected flattened error message, stdout=%q", totals.stdout)
+	if !strings.Contains(totals.stderr, "jira cloud request failed: 403 Forbidden: You're unable to access content because your IP address is not listed in the IP allowlist. Contact your admin for help.") {
+		t.Fatalf("expected flattened error message, stderr=%q", totals.stderr)
 	}
 }
 
@@ -2501,7 +2220,7 @@ func TestTotalsClockifyMismatchRunningAndAuthFailure(t *testing.T) {
 
 	clockifyadapter.BaseURL = authServer.URL
 	auth := runCLI(t, "totals", "--adapter", "clockify", "--from", "2026-04-02", "--to", "2026-04-02", "--output", "json")
-	if auth.code != 4 {
+	if auth.code != 3 {
 		t.Fatalf("expected auth failure, got code=%d stdout=%s stderr=%s", auth.code, auth.stdout, auth.stderr)
 	}
 }
@@ -3103,7 +2822,7 @@ func TestTotalsRouteProfileRequiresJiraAdapter(t *testing.T) {
 	if bare.code != 2 {
 		t.Fatalf("expected bare route-profile validation, got code=%d stdout=%s stderr=%s", bare.code, bare.stdout, bare.stderr)
 	}
-	barePayload := decodeJSONMap(t, []byte(bare.stdout))
+	barePayload := decodeJSONMap(t, []byte(bare.stderr))
 	bareError := barePayload["error"].(map[string]any)
 	if bareError["message"] != "--route-profile requires --adapter jira-cloud or jira-data-center, or --instance <name> for a configured Jira target" {
 		t.Fatalf("unexpected bare validation message stdout=%s stderr=%s", bare.stdout, bare.stderr)
@@ -3113,7 +2832,7 @@ func TestTotalsRouteProfileRequiresJiraAdapter(t *testing.T) {
 	if clockify.code != 2 {
 		t.Fatalf("expected clockify route-profile validation, got code=%d stdout=%s stderr=%s", clockify.code, clockify.stdout, clockify.stderr)
 	}
-	if !strings.Contains(clockify.stdout, "--route-profile is supported only for jira-cloud and jira-data-center totals") && !strings.Contains(clockify.stderr, "--route-profile is supported only for jira-cloud and jira-data-center totals") {
+	if !strings.Contains(clockify.stderr, "--route-profile is supported only for jira-cloud and jira-data-center totals") && !strings.Contains(clockify.stderr, "--route-profile is supported only for jira-cloud and jira-data-center totals") {
 		t.Fatalf("unexpected clockify validation message stdout=%s stderr=%s", clockify.stdout, clockify.stderr)
 	}
 }
@@ -3209,7 +2928,7 @@ func TestTotalsRouteProfileRequiresExplicitAdapterForCrossFamilyInstanceNameColl
 	if totals.code != 2 {
 		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", totals.code, totals.stdout, totals.stderr)
 	}
-	payload := decodeJSONMap(t, []byte(totals.stdout))
+	payload := decodeJSONMap(t, []byte(totals.stderr))
 	errPayload := payload["error"].(map[string]any)
 	if errPayload["message"] != `instance "shared" exists in both jira_cloud and jira_data_center; use --adapter jira-cloud or --adapter jira-data-center` {
 		t.Fatalf("unexpected collision message stdout=%s stderr=%s", totals.stdout, totals.stderr)
@@ -3751,7 +3470,7 @@ func TestPlanReconcilePullRejectsInstanceOutsideSelectedAdapter(t *testing.T) {
 	if result.code != 2 {
 		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stdout, `instance \"ito_jira\" belongs to adapter jira-data-center, not selected adapters jira-cloud`) &&
+	if !strings.Contains(result.stderr, `instance \"ito_jira\" belongs to adapter jira-data-center, not selected adapters jira-cloud`) &&
 		!strings.Contains(result.stderr, `instance "ito_jira" belongs to adapter jira-data-center, not selected adapters jira-cloud`) {
 		t.Fatalf("unexpected validation message stdout=%s stderr=%s", result.stdout, result.stderr)
 	}
@@ -3816,7 +3535,7 @@ func TestPlanReconcilePullRejectsClockifyInstanceOutsideSelectedJiraAdapter(t *t
 	if result.code != 2 {
 		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stdout, `instance \"clockify\" belongs to adapter clockify, not selected adapters jira-cloud`) &&
+	if !strings.Contains(result.stderr, `instance \"clockify\" belongs to adapter clockify, not selected adapters jira-cloud`) &&
 		!strings.Contains(result.stderr, `instance "clockify" belongs to adapter clockify, not selected adapters jira-cloud`) {
 		t.Fatalf("unexpected validation message stdout=%s stderr=%s", result.stdout, result.stderr)
 	}
@@ -3854,7 +3573,7 @@ func TestPlanReconcilePullRejectsAmbiguousInstanceWithoutAdapter(t *testing.T) {
 	if result.code != 2 {
 		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stdout, `instance \"shared\" exists in both jira_cloud and jira_data_center; use --adapter jira-cloud or --adapter jira-data-center`) &&
+	if !strings.Contains(result.stderr, `instance \"shared\" exists in both jira_cloud and jira_data_center; use --adapter jira-cloud or --adapter jira-data-center`) &&
 		!strings.Contains(result.stderr, `instance "shared" exists in both jira_cloud and jira_data_center; use --adapter jira-cloud or --adapter jira-data-center`) {
 		t.Fatalf("unexpected validation message stdout=%s stderr=%s", result.stdout, result.stderr)
 	}
@@ -4134,7 +3853,7 @@ func TestPlanReconcileImplicitAllInvalidTargetsReturnsSkippedReasons(t *testing.
 		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 
-	errorPayload := decodeErrorPayload(t, result.stdout)
+	errorPayload := decodeErrorPayload(t, result.stderr)
 	if !strings.Contains(errorPayload["message"].(string), `jira-cloud/product: jira_cloud instance "product" does not define an implicit push route profile (default or reporting_targets)`) {
 		t.Fatalf("expected concrete skipped-target reason, got %s", result.stdout)
 	}
@@ -4196,7 +3915,7 @@ func TestPlanReconcilePushRouteProfileRejectsMixedClockifyTargetsJSON(t *testing
 	if reconcileResult.code != 2 {
 		t.Fatalf("expected validation error, got code=%d stdout=%s stderr=%s", reconcileResult.code, reconcileResult.stdout, reconcileResult.stderr)
 	}
-	payload := decodeJSONMap(t, []byte(reconcileResult.stdout))
+	payload := decodeJSONMap(t, []byte(reconcileResult.stderr))
 	errorPayload := payload["error"].(map[string]any)
 	if !strings.Contains(errorPayload["message"].(string), "--route-profile can only be used when all selected reconcile targets are jira-cloud or jira-data-center") {
 		t.Fatalf("unexpected error payload %s", reconcileResult.stdout)
@@ -4547,8 +4266,8 @@ func TestJiraCloudPushReconcileCheckFailedPlanUsesExitSixAndNormalJSON(t *testin
 	if countSavedPlans(t) != 1 {
 		t.Fatalf("expected one saved plan, got %d", countSavedPlans(t))
 	}
-	if !strings.Contains(reconcileResult.stderr, "[progress]") {
-		t.Fatalf("expected progress on stderr, got %q", reconcileResult.stderr)
+	if strings.Contains(reconcileResult.stderr, "[progress]") {
+		t.Fatalf("expected JSON stderr to omit progress, got %q", reconcileResult.stderr)
 	}
 	if strings.Contains(reconcileResult.stdout, "[progress]") {
 		t.Fatalf("expected stdout to remain pure json, got %q", reconcileResult.stdout)
@@ -4873,7 +4592,7 @@ func TestPlanReconcileRejectsJiraCloudSnakeCaseAndUnsupportedCommandsStayDetermi
 		t.Fatalf("expected adapter validation message, got stdout=%s stderr=%s", invalid.stdout, invalid.stderr)
 	}
 
-	status := runCLI(t, "status", "--output", "json")
+	status := runCLI(t, "status", "check", "--output", "json")
 	if status.code != 0 {
 		t.Fatalf("expected status success, got code=%d stdout=%s stderr=%s", status.code, status.stdout, status.stderr)
 	}
@@ -4933,10 +4652,10 @@ func TestPlanTableOutputIsAligned(t *testing.T) {
 	if !strings.Contains(reconcile.stdout, "PLAN_ID") || !strings.Contains(reconcile.stdout, "INVALID_FINDINGS") {
 		t.Fatalf("expected reconcile headers, got %q", reconcile.stdout)
 	}
-	if !strings.Contains(reconcile.stdout, "\nNext:\n") || !strings.Contains(reconcile.stdout, "workledger plan show ") {
+	if !strings.Contains(reconcile.stderr, "\nNext:\n") || !strings.Contains(reconcile.stderr, "workledger plan show ") {
 		t.Fatalf("expected reconcile next-step footer, got %q", reconcile.stdout)
 	}
-	if !strings.Contains(reconcile.stdout, "workledger plan apply ") {
+	if !strings.Contains(reconcile.stderr, "workledger plan apply ") {
 		t.Fatalf("expected reconcile apply next step when ready items exist, got %q", reconcile.stdout)
 	}
 
@@ -5007,10 +4726,10 @@ func TestPlanReconcileTableOutputOmitsApplyNextStepWhenNoReadyItems(t *testing.T
 	if second.code != 0 {
 		t.Fatalf("second reconcile failed: code=%d stdout=%s stderr=%s", second.code, second.stdout, second.stderr)
 	}
-	if !strings.Contains(second.stdout, "\nNext:\n") || !strings.Contains(second.stdout, "workledger plan show ") {
+	if !strings.Contains(second.stderr, "\nNext:\n") || !strings.Contains(second.stderr, "workledger plan show ") {
 		t.Fatalf("expected reconcile show next step, got %q", second.stdout)
 	}
-	if strings.Contains(second.stdout, "workledger plan apply ") {
+	if strings.Contains(second.stderr, "workledger plan apply ") {
 		t.Fatalf("expected reconcile output without apply next step when no ready items exist, got %q", second.stdout)
 	}
 }
@@ -5371,8 +5090,8 @@ func TestPlanRetryValidatesOnlyAndNotFound(t *testing.T) {
 	}
 
 	notFound := runCLI(t, "plan", "retry", "missing-plan", "--only", "failed", "--output", "json")
-	if notFound.code != 3 {
-		t.Fatalf("expected not-found exit 3, got code=%d stdout=%s stderr=%s", notFound.code, notFound.stdout, notFound.stderr)
+	if notFound.code != 4 {
+		t.Fatalf("expected not-found exit 4, got code=%d stdout=%s stderr=%s", notFound.code, notFound.stdout, notFound.stderr)
 	}
 
 	effective, err := config.LoadEffective()
@@ -5399,13 +5118,13 @@ func TestPlanRetryValidatesOnlyAndNotFound(t *testing.T) {
 
 	for _, scope := range []string{"failed", "uncertain"} {
 		result := runCLI(t, "plan", "retry", "plan-succeeded", "--only", scope, "--output", "json")
-		if result.code != 2 || !strings.Contains(result.stdout+result.stderr, "saved plan has no "+scope+" ready scopes") {
+		if result.code != 5 || !strings.Contains(result.stdout+result.stderr, "saved plan has no "+scope+" ready scopes") {
 			t.Fatalf("expected unavailable %s scope validation, got code=%d stdout=%s stderr=%s", scope, result.code, result.stdout, result.stderr)
 		}
 	}
 
 	apply := runCLI(t, "plan", "apply", "plan-succeeded", "--output", "json")
-	if apply.code != 2 || !strings.Contains(apply.stdout+apply.stderr, "saved plan has no unapplied ready scopes") {
+	if apply.code != 5 || !strings.Contains(apply.stdout+apply.stderr, "saved plan has no unapplied ready scopes") {
 		t.Fatalf("expected unavailable apply validation, got code=%d stdout=%s stderr=%s", apply.code, apply.stdout, apply.stderr)
 	}
 }
@@ -5468,11 +5187,11 @@ func TestPlanRetryExitCodesMatchApply(t *testing.T) {
 		})
 
 		result := runCLI(t, "plan", "retry", "plan-failed", "--only", "failed", "--output", "json")
-		if result.code != 1 {
-			t.Fatalf("expected failed exit 1, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
+		if result.code != 5 {
+			t.Fatalf("expected precondition exit 5, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 		}
-		payload := decodeJSONMap(t, []byte(result.stdout))
-		if payload["failed_count"].(float64) != 1 {
+		payload := decodeErrorPayload(t, result.stderr)
+		if result.stdout != "" || payload["code"] != "plan_precondition_failed" {
 			t.Fatalf("unexpected failed payload %#v", payload)
 		}
 	})
@@ -5535,7 +5254,7 @@ func TestPlanProgressModesKeepStdoutStable(t *testing.T) {
 		t.Fatalf("fingerprint config: %v", err)
 	}
 
-	t.Run("apply plain writes stderr only", func(t *testing.T) {
+	t.Run("JSON apply suppresses progress", func(t *testing.T) {
 		seedSavedPlan(t, savedPlanSeed{
 			planID:      "plan-progress-apply",
 			fingerprint: fingerprint,
@@ -5552,8 +5271,8 @@ func TestPlanProgressModesKeepStdoutStable(t *testing.T) {
 			t.Fatalf("apply failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 		}
 		decodeJSONMap(t, []byte(result.stdout))
-		if !strings.Contains(result.stderr, "[progress]") {
-			t.Fatalf("expected progress on stderr, got %q", result.stderr)
+		if result.stderr != "" {
+			t.Fatalf("JSON progress must stay silent, got %q", result.stderr)
 		}
 		if strings.Contains(result.stdout, "[progress]") {
 			t.Fatalf("expected stdout to remain pure json, got %q", result.stdout)
@@ -5732,7 +5451,7 @@ func TestTrashPermanentDeleteAndClearCLI(t *testing.T) {
 		t.Fatalf("single permanent delete: %+v", singleExec)
 	}
 	notFound := runCLI(t, "trash", "delete", localTrashID, "--yes", "--output", "json")
-	if notFound.code != 3 {
+	if notFound.code != 4 {
 		t.Fatalf("second permanent delete: %+v", notFound)
 	}
 
@@ -5768,11 +5487,11 @@ func TestTrashPermanentDeleteAndClearCLI(t *testing.T) {
 	if clearDryPayload["matched_count"].(float64) != 1 || clearDryPayload["scope_counts"].(map[string]any)["remote"].(float64) != 1 {
 		t.Fatalf("unexpected clear preview: %s", clearDry.stdout)
 	}
-	clearExec := runCLI(t, "trash", "clear", "--yes", "--output", "json")
+	clearExec := runCLI(t, "trash", "clear", "--confirm", "all-trash", "--output", "json")
 	if clearExec.code != 0 || decodeJSONMap(t, []byte(clearExec.stdout))["deleted_count"].(float64) != 1 {
 		t.Fatalf("clear execute: %+v", clearExec)
 	}
-	clearZero := runCLI(t, "trash", "clear", "--yes", "--output", "json")
+	clearZero := runCLI(t, "trash", "clear", "--confirm", "all-trash", "--output", "json")
 	if clearZero.code != 0 || decodeJSONMap(t, []byte(clearZero.stdout))["deleted_count"].(float64) != 0 {
 		t.Fatalf("zero clear: %+v", clearZero)
 	}
@@ -5886,7 +5605,7 @@ func TestPlanApplyPlainOutputOmitsPerScopeTrashLines(t *testing.T) {
 	}
 }
 
-func TestPlanReconcilePlainProgressWritesStderrOnly(t *testing.T) {
+func TestPlanReconcileJSONSuppressesPlainProgress(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	writeConfigWithUTCAndClockify(t)
 
@@ -5905,8 +5624,8 @@ func TestPlanReconcilePlainProgressWritesStderrOnly(t *testing.T) {
 		t.Fatalf("reconcile failed: code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 	decodeJSONMap(t, []byte(result.stdout))
-	if !strings.Contains(result.stderr, "[progress]") {
-		t.Fatalf("expected progress on stderr, got %q", result.stderr)
+	if result.stderr != "" {
+		t.Fatalf("JSON progress must stay silent, got %q", result.stderr)
 	}
 	if strings.Contains(result.stdout, "[progress]") {
 		t.Fatalf("expected stdout to remain pure json, got %q", result.stdout)
@@ -5932,8 +5651,8 @@ func TestTotalsProgressWritesStderrOnlyAndRespectsModes(t *testing.T) {
 		t.Fatalf("plain totals failed: code=%d stdout=%s stderr=%s", plain.code, plain.stdout, plain.stderr)
 	}
 	decodeJSONMap(t, []byte(plain.stdout))
-	if !strings.Contains(plain.stderr, "[progress]") {
-		t.Fatalf("expected plain progress on stderr, got %q", plain.stderr)
+	if plain.stderr != "" {
+		t.Fatalf("JSON progress must stay silent, got %q", plain.stderr)
 	}
 	if strings.Contains(plain.stdout, "[progress]") {
 		t.Fatalf("expected stdout to remain pure json, got %q", plain.stdout)
@@ -5944,8 +5663,8 @@ func TestTotalsProgressWritesStderrOnlyAndRespectsModes(t *testing.T) {
 		t.Fatalf("bar totals failed: code=%d stdout=%s stderr=%s", bar.code, bar.stdout, bar.stderr)
 	}
 	decodeJSONMap(t, []byte(bar.stdout))
-	if !strings.Contains(bar.stderr, "[progress]") {
-		t.Fatalf("expected bar to fall back to plain progress on non-tty stderr, got %q", bar.stderr)
+	if bar.stderr != "" {
+		t.Fatalf("JSON progress must stay silent, got %q", bar.stderr)
 	}
 	if strings.Contains(bar.stdout, "[progress]") {
 		t.Fatalf("expected stdout to remain pure json, got %q", bar.stdout)
@@ -6193,6 +5912,9 @@ func TestParsePlanWindowAtRejectsInvalidWeekOffsetUsage(t *testing.T) {
 func TestPlanReconcileAcceptsShortcutFlags(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	writeConfigWithUTC(t)
+	if result := runCLI(t, "init", "--json"); result.code != 0 {
+		t.Fatal(result.stderr)
+	}
 
 	today := runCLI(t, "plan", "reconcile", "--pull", "--adapter", "clockify", "--today", "--output", "json")
 	if today.code != 2 {
@@ -6299,6 +6021,9 @@ func TestPlanListSupportsDateWindowSelectors(t *testing.T) {
 func TestTotalsAcceptsMonthShortcutFlags(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	writeConfigWithUTC(t)
+	if result := runCLI(t, "init", "--json"); result.code != 0 {
+		t.Fatal(result.stderr)
+	}
 
 	currentMonth := runCLI(t, "totals", "--adapter", "clockify", "--current-month", "--output", "json")
 	if currentMonth.code != 2 {
@@ -6367,7 +6092,7 @@ func TestPlanReconcileRejectsOnlyDeletedWithPull(t *testing.T) {
 	writeConfigWithUTCAndClockifyPush(t)
 
 	result := runCLI(t, "plan", "reconcile", "--pull", "--adapter", "clockify", "--today", "--only-deleted", "--output", "json")
-	if result.code != 1 {
+	if result.code != 2 {
 		t.Fatalf("expected unknown-flag failure, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
 	if !strings.Contains(result.stderr, "unknown flag: --only-deleted") {
@@ -6438,7 +6163,7 @@ func TestAddUpdateDeleteAndRestoreFlow(t *testing.T) {
 		t.Fatalf("unexpected restore output: %s", restore.stdout)
 	}
 	second := runCLI(t, "trash", "restore", trashID, "--output", "json")
-	if second.code != 3 {
+	if second.code != 4 {
 		t.Fatalf("second restore code=%d stdout=%s stderr=%s", second.code, second.stdout, second.stderr)
 	}
 }
@@ -6459,7 +6184,7 @@ func TestWorklogsDeleteRejectsHardFlag(t *testing.T) {
 	id := decodeJSONMap(t, []byte(add.stdout))["id"].(string)
 
 	del := runCLI(t, "worklogs", "delete", id, "--hard", "--output", "json")
-	if del.code != 1 {
+	if del.code != 2 {
 		t.Fatalf("expected unknown-flag failure, got code=%d stdout=%s stderr=%s", del.code, del.stdout, del.stderr)
 	}
 	if !strings.Contains(del.stderr, "unknown flag: --hard") {
@@ -6506,7 +6231,7 @@ func TestWorklogsDeleteCreatedWithinPreviewExecuteAndValidation(t *testing.T) {
 	}
 
 	combined := runCLI(t, "worklogs", "delete", id, "--created-within", "15m", "--output", "json")
-	if combined.code != 2 || !strings.Contains(combined.stdout, "single delete cannot be combined") {
+	if combined.code != 2 || !strings.Contains(combined.stderr, "single delete cannot be combined") {
 		t.Fatalf("expected single/batch mode conflict: %+v", combined)
 	}
 	for _, value := range []string{"invalid", "0s", "-1s", "1500ms"} {
@@ -6545,8 +6270,8 @@ func TestOverlapConflictAndBatchDelete(t *testing.T) {
 	}
 
 	conflict := runCLI(t, "worklogs", "add", "--issue", "ABC-124", "--started-utc", "2026-05-03T06:30:00Z", "--duration", "1h", "--description", "Second task", "--output", "json")
-	if conflict.code != 2 {
-		t.Fatalf("expected overlap conflict exit 2, got %d stdout=%s stderr=%s", conflict.code, conflict.stdout, conflict.stderr)
+	if conflict.code != 5 {
+		t.Fatalf("expected overlap conflict exit 5, got %d stdout=%s stderr=%s", conflict.code, conflict.stdout, conflict.stderr)
 	}
 
 	dry := runCLI(t, "worklogs", "delete", "--issue", "ABC-123", "--dry", "--output", "json")
@@ -6604,7 +6329,7 @@ func TestWorklogsBatchDeleteRejectsHardFlag(t *testing.T) {
 	}
 
 	dry := runCLI(t, "worklogs", "delete", "--issue", "ABC-123", "--dry", "--hard", "--output", "json")
-	if dry.code != 1 {
+	if dry.code != 2 {
 		t.Fatalf("expected unknown-flag failure, got code=%d stdout=%s stderr=%s", dry.code, dry.stdout, dry.stderr)
 	}
 	if !strings.Contains(dry.stderr, "unknown flag: --hard") {
@@ -6615,10 +6340,10 @@ func TestWorklogsBatchDeleteRejectsHardFlag(t *testing.T) {
 func TestTombstonesCommandIsUnknown(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	result := runCLI(t, "tombstones", "list", "--from", "2026-05-03", "--to", "2026-05-03", "--output", "json")
-	if result.code != 1 {
+	if result.code != 2 {
 		t.Fatalf("expected unknown-command failure, got code=%d stdout=%s stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stderr, "unknown command \"tombstones\"") {
+	if !strings.Contains(decodeErrorPayload(t, result.stderr)["message"].(string), `unknown command "tombstones"`) {
 		t.Fatalf("expected unknown tombstones command error, got stdout=%s stderr=%s", result.stdout, result.stderr)
 	}
 }
@@ -6675,7 +6400,7 @@ func TestWorklogOutputsExcludeMaxEstimateAndIssueMetadataOwnsIt(t *testing.T) {
 	if list.code != 2 {
 		t.Fatalf("expected fields validation failure, got code=%d stdout=%s stderr=%s", list.code, list.stdout, list.stderr)
 	}
-	if !strings.Contains(list.stdout, "max_estimate_seconds") {
+	if !strings.Contains(list.stderr, "max_estimate_seconds") {
 		t.Fatalf("expected invalid field error, stdout=%s", list.stdout)
 	}
 
@@ -7331,7 +7056,7 @@ func TestContextConfiguredDailyLunchMustFitEffectiveWorkday(t *testing.T) {
 	if contextResult.code != 2 {
 		t.Fatalf("expected validation failure, got code=%d stdout=%s stderr=%s", contextResult.code, contextResult.stdout, contextResult.stderr)
 	}
-	if !strings.Contains(contextResult.stdout, "lunch must fit strictly inside the effective workday") {
+	if !strings.Contains(contextResult.stderr, "lunch must fit strictly inside the effective workday") {
 		t.Fatalf("expected workday fit error, got stdout=%s stderr=%s", contextResult.stdout, contextResult.stderr)
 	}
 }
@@ -7418,8 +7143,8 @@ func TestShiftRejectsConflictAndNoMatches(t *testing.T) {
 	}
 
 	conflict := runCLI(t, "worklogs", "shift", "--issue", "ABC-123", "--by", "90m", "--output", "json")
-	if conflict.code != 2 {
-		t.Fatalf("expected conflict exit 2, got %d stdout=%s stderr=%s", conflict.code, conflict.stdout, conflict.stderr)
+	if conflict.code != 5 {
+		t.Fatalf("expected conflict exit 5, got %d stdout=%s stderr=%s", conflict.code, conflict.stdout, conflict.stderr)
 	}
 
 	list := runCLI(t, "worklogs", "list", "--issue", "ABC-123", "--from", "2026-05-03", "--to", "2026-05-03", "--output", "json")
@@ -7430,8 +7155,8 @@ func TestShiftRejectsConflictAndNoMatches(t *testing.T) {
 	}
 
 	notFound := runCLI(t, "worklogs", "shift", "--issue", "ZZZ-999", "--by", "15m", "--output", "json")
-	if notFound.code != 3 {
-		t.Fatalf("expected no-match exit 3, got %d stdout=%s stderr=%s", notFound.code, notFound.stdout, notFound.stderr)
+	if notFound.code != 0 {
+		t.Fatalf("expected no-match exit 0, got %d stdout=%s stderr=%s", notFound.code, notFound.stdout, notFound.stderr)
 	}
 }
 
@@ -7515,8 +7240,8 @@ func TestApplyRejectsConflictWithoutForceAndAllowsForce(t *testing.T) {
 	}
 
 	conflict := runCLI(t, "worklogs", "apply", "--file", conflictPath, "--output", "json")
-	if conflict.code != 2 {
-		t.Fatalf("expected conflict exit 2, got %d stdout=%s stderr=%s", conflict.code, conflict.stdout, conflict.stderr)
+	if conflict.code != 5 {
+		t.Fatalf("expected conflict exit 5, got %d stdout=%s stderr=%s", conflict.code, conflict.stdout, conflict.stderr)
 	}
 	list := runCLI(t, "worklogs", "list", "--from", "2026-05-03", "--to", "2026-05-03", "--output", "json")
 	if decodeJSONMap(t, []byte(list.stdout))["total"].(float64) != 1 {
@@ -7602,6 +7327,9 @@ func statusItems(t *testing.T, raw string) []map[string]any {
 	t.Helper()
 
 	payload := decodeJSONMap(t, []byte(raw))
+	if diagnostic, ok := payload["error"].(map[string]any); ok {
+		payload = diagnostic["details"].(map[string]any)
+	}
 	itemsRaw, ok := payload["items"].([]any)
 	if !ok {
 		t.Fatalf("expected items array, got %s", raw)

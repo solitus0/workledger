@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -127,6 +128,8 @@ type ClockifyProjectConfig struct {
 
 type EffectiveConfig struct {
 	ConfigPath               string
+	Origins                  map[string]string
+	UsesDefaultLedger        bool
 	DefaultOutput            string
 	SQLitePath               string
 	MinimumDurationSeconds   int
@@ -164,43 +167,6 @@ func (e ValidationErrors) Error() string {
 	}
 
 	return strings.Join(parts, "; ")
-}
-
-func ConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-
-	return filepath.Join(home, ".config", "workledger", "config.yaml"), nil
-}
-
-func DetectOutputMode(requested string) string {
-	if requested == "table" || requested == "json" {
-		return requested
-	}
-
-	configPath, err := ConfigPath()
-	if err != nil {
-		return DefaultOutputMode
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return DefaultOutputMode
-	}
-
-	raw := map[string]any{}
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return DefaultOutputMode
-	}
-
-	mode, _ := raw["default_output"].(string)
-	if mode == "table" || mode == "json" {
-		return mode
-	}
-
-	return DefaultOutputMode
 }
 
 func JiraDataIssuePrefixes(cfg EffectiveConfig, instanceName string) ([]string, error) {
@@ -530,11 +496,11 @@ func routeFamilyOwnsPrefix(routes *JiraInstanceRoutes, prefix string) bool {
 
 func DefaultConfigBytes(clockifyConfig *ClockifyConfig) []byte {
 	lines := []string{
-		"default_output: table",
+		"# default_output: table",
 		"# local_timezone affects local input and display only; persisted timestamps remain in UTC",
-		"local_timezone: Europe/Vilnius",
-		"storage:",
-		"  sqlite_path: ~/.local/share/workledger/worklogs.db",
+		"# local_timezone: Europe/Vilnius",
+		"# storage:",
+		"#   sqlite_path: /path/to/worklogs.db",
 		"worklogs:",
 		"  minimum_duration_seconds: 900",
 		"  # daily_minimum_quota_seconds is for workledger worklogs context",
@@ -656,43 +622,24 @@ func LoadEffective() (EffectiveConfig, error) {
 	if err != nil {
 		return EffectiveConfig{}, err
 	}
-
-	data, err := os.ReadFile(configPath)
+	data, origins, err := readEffectiveFiles(configPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return EffectiveConfig{}, ErrConfigNotFound
-		}
 		return EffectiveConfig{}, err
 	}
-
-	return loadEffective(configPath, data)
+	effective, err := loadEffective(configPath, data)
+	if err == nil {
+		effective.Origins = origins
+	}
+	return effective, err
 }
 
 func ValidateExisting() (EffectiveConfig, []ValidationIssue, error) {
-	configPath, err := ConfigPath()
-	if err != nil {
-		return EffectiveConfig{}, nil, err
+	effective, err := LoadEffective()
+	var validation ValidationErrors
+	if errors.As(err, &validation) {
+		return EffectiveConfig{}, validation.Issues, nil
 	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return EffectiveConfig{}, []ValidationIssue{{Field: "config", Message: "config file does not exist"}}, nil
-		}
-		return EffectiveConfig{}, nil, err
-	}
-
-	effective, err := loadEffective(configPath, data)
-	if err == nil {
-		return effective, nil, nil
-	}
-
-	var validationErr ValidationErrors
-	if errors.As(err, &validationErr) {
-		return EffectiveConfig{}, validationErr.Issues, nil
-	}
-
-	return EffectiveConfig{}, nil, err
+	return effective, nil, err
 }
 
 func loadEffective(configPath string, data []byte) (EffectiveConfig, error) {
@@ -711,7 +658,11 @@ func loadEffective(configPath string, data []byte) (EffectiveConfig, error) {
 		timezonePtr = &timezoneCopy
 	}
 
+	usesDefaultLedger := fileConfig.Storage.SQLitePath == ""
 	sqlitePath, err := ExpandHome(fileConfig.Storage.SQLitePath)
+	if err == nil && usesDefaultLedger {
+		sqlitePath, err = defaultLedgerPath()
+	}
 	if err != nil {
 		return EffectiveConfig{}, err
 	}
@@ -744,6 +695,7 @@ func loadEffective(configPath string, data []byte) (EffectiveConfig, error) {
 
 	return EffectiveConfig{
 		ConfigPath:               configPath,
+		UsesDefaultLedger:        usesDefaultLedger,
 		DefaultOutput:            defaultOutput,
 		SQLitePath:               sqlitePath,
 		MinimumDurationSeconds:   minimumDuration,
@@ -844,8 +796,8 @@ func validateConfigBytes(data []byte) ([]ValidationIssue, FileConfig) {
 
 	if value, ok := raw["default_output"]; ok {
 		str, ok := value.(string)
-		if !ok || (str != "table" && str != "json") {
-			issues = append(issues, ValidationIssue{Field: "default_output", Message: "must be table or json"})
+		if !ok || (str != "table" && str != "json" && str != "plain") {
+			issues = append(issues, ValidationIssue{Field: "default_output", Message: "must be table, json, or plain"})
 		}
 	}
 
@@ -894,7 +846,7 @@ func validateLocalTimezone(value any) []ValidationIssue {
 
 func validateStorage(value any) []ValidationIssue {
 	if value == nil {
-		return []ValidationIssue{{Field: "storage", Message: "section is required"}}
+		return nil
 	}
 
 	m, ok := value.(map[string]any)
@@ -905,7 +857,6 @@ func validateStorage(value any) []ValidationIssue {
 	issues := unknownKeyIssues("storage", m, []string{"sqlite_path"})
 	pathValue, ok := m["sqlite_path"]
 	if !ok {
-		issues = append(issues, ValidationIssue{Field: "storage.sqlite_path", Message: "is required"})
 		return issues
 	}
 
@@ -1087,7 +1038,7 @@ func validateJiraCloud(value any) []ValidationIssue {
 		issues = append(issues, rejectInlineSecretKey(authMap, prefix+".auth.token", "token", "token_env")...)
 		issues = append(issues, unknownKeyIssues(prefix+".auth", authMap, []string{"email", "token", "token_env"})...)
 		issues = append(issues, requiredString(authMap, prefix+".auth.email", "email")...)
-		issues = append(issues, requiredString(authMap, prefix+".auth.token_env", "token_env")...)
+		issues = append(issues, requiredEnvName(authMap, prefix+".auth.token_env", "token_env")...)
 		if pullValue, ok := entryMap["pull"]; ok {
 			issues = append(issues, validateJiraPull(pullValue, prefix+".pull")...)
 		}
@@ -1142,7 +1093,7 @@ func validateJiraData(value any) []ValidationIssue {
 		}
 		issues = append(issues, rejectInlineSecretKey(bearerMap, prefix+".auth.bearer.token", "token", "token_env")...)
 		issues = append(issues, unknownKeyIssues(prefix+".auth.bearer", bearerMap, []string{"token", "token_env"})...)
-		issues = append(issues, requiredString(bearerMap, prefix+".auth.bearer.token_env", "token_env")...)
+		issues = append(issues, requiredEnvName(bearerMap, prefix+".auth.bearer.token_env", "token_env")...)
 		if pullValue, ok := entryMap["pull"]; ok {
 			issues = append(issues, validateJiraPull(pullValue, prefix+".pull")...)
 		}
@@ -1433,7 +1384,7 @@ func validateClockify(value any) []ValidationIssue {
 	}
 	issues = append(issues, rejectInlineSecretKey(authMap, "clockify.auth.api_key", "api_key", "api_key_env")...)
 	issues = append(issues, unknownKeyIssues("clockify.auth", authMap, []string{"api_key", "api_key_env"})...)
-	issues = append(issues, requiredString(authMap, "clockify.auth.api_key_env", "api_key_env")...)
+	issues = append(issues, requiredEnvName(authMap, "clockify.auth.api_key_env", "api_key_env")...)
 	if projectMapping, ok := m["project_mapping"]; ok {
 		issues = append(issues, validateClockifyProjectMapping(projectMapping)...)
 	}
@@ -1474,6 +1425,19 @@ func validateClockifyProjectMapping(value any) []ValidationIssue {
 	}
 
 	return issues
+}
+
+var portableEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func requiredEnvName(section map[string]any, field, key string) []ValidationIssue {
+	if issues := requiredString(section, field, key); len(issues) != 0 {
+		return issues
+	}
+	value, _ := section[key].(string)
+	if !portableEnvName.MatchString(strings.TrimSpace(value)) {
+		return []ValidationIssue{{Field: field, Message: "must be a portable environment variable name"}}
+	}
+	return nil
 }
 
 func requiredString(m map[string]any, field, key string) []ValidationIssue {

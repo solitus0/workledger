@@ -9,14 +9,14 @@ workledger version
 workledger status
 ```
 
-Status checks config, environment variables, routing, storage, and remote connectivity. Diagnose the failing layer before changing unrelated settings.
+Bare status reports local state. Run `workledger status check` for a writeability or tracker connectivity check. Diagnose the failing layer before changing unrelated settings.
 
 | Symptom | Inspect | Next step |
 | --- | --- | --- |
 | Config is missing or setup is ignored | `workledger config` | Run `init` for first setup; inspect the operator YAML for an existing setup |
 | Local storage or schema is unavailable | `workledger status` | Check path and permissions; run `init` to provision or update compatible storage |
 | Token environment variable is missing | `workledger status` | Set the named variable in the shell that launches Workledger |
-| Jira issue routes to the wrong place | `workledger route explain PROJ-123` | Correct ownership prefixes or reporting profiles |
+| Jira issue routes to the wrong place | `workledger routing explain PROJ-123` | Correct ownership prefixes or reporting profiles |
 | Clockify project is unresolved | `workledger clockify mappings validate` | Correct project mapping and confirm the remote project exists |
 | Authentication or API failure | `workledger status` | Check account credentials, URL, user/workspace identity, and network access |
 | A plan partly succeeded | `workledger plan show <plan-id>` | Inspect results and use the [recovery workflow](synchronization.md#handle-partial-results) |

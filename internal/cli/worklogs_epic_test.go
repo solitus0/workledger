@@ -89,7 +89,7 @@ func TestWorklogsListRejectsInvalidEpicCLI(t *testing.T) {
 	}
 	for _, epic := range []string{"", "  ", "Two\nlines"} {
 		result := runCLI(t, "worklogs", "list", "--epic", epic, "--output", "json")
-		if result.code != 2 || !strings.Contains(result.stdout, "epic") {
+		if result.code != 2 || !strings.Contains(result.stderr, "epic") {
 			t.Fatalf("invalid epic %q: %#v", epic, result)
 		}
 	}

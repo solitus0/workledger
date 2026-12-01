@@ -704,11 +704,11 @@ func statusExitCodeForClockify(err error) int {
 	if errors.As(err, &requestErr) {
 		switch requestErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return 4
-		case http.StatusNotFound:
 			return 3
+		case http.StatusNotFound:
+			return 4
 		default:
-			return 5
+			return 1
 		}
 	}
 	return 1
@@ -730,11 +730,11 @@ func totalsExitCodeForJiraData(err error) int {
 	if errors.As(err, &requestErr) {
 		switch requestErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return 4
-		case http.StatusNotFound:
 			return 3
+		case http.StatusNotFound:
+			return 4
 		default:
-			return 5
+			return 1
 		}
 	}
 	return 1
@@ -760,11 +760,11 @@ func totalsExitCodeForJiraCloud(err error) int {
 	if errors.As(err, &requestErr) {
 		switch requestErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return 4
-		case http.StatusNotFound:
 			return 3
+		case http.StatusNotFound:
+			return 4
 		default:
-			return 5
+			return 1
 		}
 	}
 	return 1

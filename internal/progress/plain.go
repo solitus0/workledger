@@ -8,8 +8,10 @@ import (
 )
 
 type plainReporter struct {
-	w  io.Writer
-	mu sync.Mutex
+	w         io.Writer
+	mu        sync.Mutex
+	phaseOnly bool
+	lastPhase string
 }
 
 func NewPlainReporter(w io.Writer) Reporter {
@@ -17,6 +19,13 @@ func NewPlainReporter(w io.Writer) Reporter {
 		return NewNoopReporter()
 	}
 	return &plainReporter{w: w}
+}
+
+func NewPhaseReporter(w io.Writer) Reporter {
+	if w == nil {
+		return NewNoopReporter()
+	}
+	return &plainReporter{w: w, phaseOnly: true}
 }
 
 func (r *plainReporter) Start(event Event) {
@@ -34,6 +43,10 @@ func (r *plainReporter) Finish(event Event) {
 func (r *plainReporter) write(kind string, event Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.phaseOnly && kind == "event" && (event.Phase == "" || event.Phase == r.lastPhase) {
+		return
+	}
+	r.lastPhase = event.Phase
 
 	parts := []string{"[progress]", kind}
 	if event.Phase != "" {

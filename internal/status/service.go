@@ -91,7 +91,11 @@ func checkStorage(path, operation string) error {
 	return store.Close()
 }
 
-func (s *Service) Check(ctx context.Context) (Report, error) {
+func (s *Service) Check(ctx context.Context) (Report, error) { return s.check(ctx, true) }
+
+func (s *Service) Local(ctx context.Context) (Report, error) { return s.check(ctx, false) }
+
+func (s *Service) check(ctx context.Context, live bool) (Report, error) {
 	if err := ctx.Err(); err != nil {
 		return Report{}, err
 	}
@@ -107,10 +111,29 @@ func (s *Service) Check(ctx context.Context) (Report, error) {
 		summary := config.Summary(effective)
 		report.ConfigSummary = &summary
 		items = append(items, Item{Category: "local", Target: "config", Status: "ok", Message: "config is valid"})
-		if err := s.deps.CheckStorage(effective.SQLitePath, "status"); err != nil {
-			items = append(items, Item{Category: "local", Target: "storage", Status: "error", Message: err.Error(), FailureKind: FailureInternal})
+		if live {
+			if err := s.deps.CheckStorage(effective.SQLitePath, "status"); err != nil {
+				failure := FailureInternal
+				var writable *sqlitestore.WritableError
+				if errors.As(err, &writable) {
+					failure = FailureAuth
+				}
+				items = append(items, Item{Category: "local", Target: "storage", Status: "error", Message: err.Error(), FailureKind: failure})
+			} else {
+				items = append(items, Item{Category: "local", Target: "storage", Status: "ok", Message: "local SQLite storage is writable"})
+			}
 		} else {
-			items = append(items, Item{Category: "local", Target: "storage", Status: "ok", Message: "local SQLite storage is writable"})
+			item := Item{Category: "local", Target: "storage", Status: "ok", Message: "local SQLite ledger is ready"}
+			store, err := sqlitestore.OpenExistingReadOnly(effective.SQLitePath)
+			switch {
+			case err == nil:
+				_ = store.Close()
+			case errors.Is(err, os.ErrNotExist) && effective.UsesDefaultLedger:
+				item.Message = "default ledger is empty and will be created on the first write"
+			default:
+				item.Status, item.Message, item.FailureKind = "error", err.Error(), FailureValidation
+			}
+			items = append(items, item)
 		}
 	} else {
 		items = append(items, Item{Category: "local", Target: "config", Status: "error", Message: "config validation failed", FailureKind: FailureValidation})
@@ -150,9 +173,9 @@ func (s *Service) Check(ctx context.Context) (Report, error) {
 		}
 	}
 
-	if !configValid {
+	if live && !configValid {
 		items = append(items, Item{Category: "connectivity", Target: "config", Status: "skipped", Message: "config validation failed"})
-	} else {
+	} else if live {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
 		}

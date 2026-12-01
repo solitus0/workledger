@@ -38,9 +38,9 @@ func (a *app) newTrashDeleteCommand() *cobra.Command {
 		Use: "delete [id]", Short: "Permanently delete trashed worklogs", Args: cobra.MaximumNArgs(1),
 		Example: "  workledger trash delete <id> --dry\n  workledger trash delete <id> --yes\n  workledger trash delete --issue PROJ-123 --today --dry\n  workledger trash delete --scope local --trashed-within 15m --yes",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
-			if dry == yes {
-				return a.fail(mode, 2, "validation_error", "permanent trash deletion requires exactly one of --dry or --yes", nil)
+			mode := a.outputMode(cmd)
+			if dry && yes {
+				return a.fail(mode, 2, "validation_error", "--preview and --yes cannot be combined", nil)
 			}
 			weekOffsetSet := cmd.Flags().Changed("week-offset")
 			raw := worklogs.TrashDeleteFilters{
@@ -56,7 +56,15 @@ func (a *app) newTrashDeleteCommand() *cobra.Command {
 			if len(args) == 1 && hasAnyTrashDeleteSelector(raw) {
 				return a.fail(mode, 2, "validation_error", "single trash delete cannot be combined with filtered delete selectors", nil)
 			}
-			cfg, service, cleanup, err := a.loadService(mode, yes, "trash delete")
+			if len(args) == 0 && !hasAnyTrashDeleteSelector(raw) {
+				return a.fail(mode, 2, "validation_error", "select a trash ID or provide a filter", nil)
+			}
+			if !dry {
+				if err := a.ensureConfirmation(cmd, yes, "Permanently delete the selected trash"); err != nil {
+					return err
+				}
+			}
+			cfg, service, cleanup, err := a.loadService(mode, !dry, "trash delete")
 			if err != nil {
 				return err
 			}
@@ -85,25 +93,41 @@ func (a *app) newTrashDeleteCommand() *cobra.Command {
 	cmd.Flags().StringVar(&trashedWithin, "trashed-within", "", "Filter by trash age (Go duration)")
 	addDateWindowFlags(cmd, dateWindowFlagValues{Today: &today, Yesterday: &yesterday, Tomorrow: &tomorrow, Monday: &monday, Tuesday: &tuesday, Wednesday: &wednesday, Thursday: &thursday, Friday: &friday, Saturday: &saturday, Sunday: &sunday, CurrentWeek: &currentWeek, LastWeek: &lastWeek, CurrentMonth: &currentMonth, LastMonth: &lastMonth, From: &from, To: &to, WeekOffset: &weekOffset}, filterDateWindowHelp)
 	cmd.Flags().BoolVar(&dry, "dry", false, "Preview permanent deletion")
-	cmd.Flags().BoolVar(&yes, "yes", false, "Permanently delete the matching trash")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Permanently delete the matching trash")
 	return cmd
 }
 
 func (a *app) newTrashClearCommand() *cobra.Command {
 	var dry, yes bool
+	var confirm string
 	cmd := &cobra.Command{
 		Use: "clear", Short: "Permanently delete all trash", Args: cobra.NoArgs,
-		Example: "  workledger trash clear --dry\n  workledger trash clear --yes",
+		Example: "  workledger trash clear --preview\n  workledger trash clear --confirm all-trash",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
-			if dry == yes {
-				return a.fail(mode, 2, "validation_error", "trash clear requires exactly one of --dry or --yes", nil)
+			mode := a.outputMode(cmd)
+			if yes || (dry && confirm != "") || (!dry && confirm != "all-trash") {
+				return a.fail(mode, 2, "validation_error", "clearing all local recovery and remote audit records requires --confirm all-trash; inspect with --preview", nil)
 			}
-			cfg, service, cleanup, err := a.loadService(mode, yes, "trash clear")
+			cfg, service, cleanup, err := a.loadService(mode, !dry, "trash clear")
 			if err != nil {
 				return err
 			}
 			defer cleanup()
+			if !dry && mode != "json" {
+				preview, err := service.ClearTrash(cmd.Context(), true)
+				if err != nil {
+					return a.handleTrashError(mode, cfg, err)
+				}
+				local, remote := 0, 0
+				for _, item := range preview.Items {
+					if item.StorageScope == worklogs.TrashScopeLocal {
+						local++
+					} else {
+						remote++
+					}
+				}
+				fmt.Fprintf(a.stderr, "Clearing both trash archives. Current scope: %d local recovery records and %d remote audit records.\n", local, remote)
+			}
 			result, err := service.ClearTrash(cmd.Context(), dry)
 			if err != nil {
 				return a.handleTrashError(mode, cfg, err)
@@ -115,7 +139,9 @@ func (a *app) newTrashClearCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&dry, "dry", false, "Preview clearing all trash")
-	cmd.Flags().BoolVar(&yes, "yes", false, "Permanently delete all trash")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Legacy confirmation flag")
+	_ = cmd.Flags().MarkHidden("yes")
+	cmd.Flags().StringVar(&confirm, "confirm", "", "Confirm both archives by naming all-trash")
 	return cmd
 }
 
@@ -133,8 +159,8 @@ func (a *app) newTrashRestoreCommand() *cobra.Command {
 		Use: "restore [id]", Short: "Restore local trashed worklogs", Args: cobra.MaximumNArgs(1),
 		Example: "  workledger trash restore <id>\n  workledger trash restore --today --dry\n  workledger trash restore --from 2026-05-14 --to 2026-05-16 --yes",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
-			cfg, service, cleanup, err := a.loadService(mode, true, "trash restore")
+			mode := a.outputMode(cmd)
+			cfg, service, cleanup, err := a.loadService(mode, !dry, "trash restore")
 			if err != nil {
 				return err
 			}
@@ -154,8 +180,8 @@ func (a *app) newTrashRestoreCommand() *cobra.Command {
 				}
 				return renderTable(a.stdout, []string{"TRASH ID", "RESTORED ID", "ISSUE", "WINDOW"}, trashRestoreRows([]worklogs.TrashRestoreItem{item}, cfg.Location))
 			}
-			if dry == yes {
-				return a.fail(mode, 2, "validation_error", "filtered batch restore requires exactly one of --dry or --yes", nil)
+			if dry && yes {
+				return a.fail(mode, 2, "validation_error", "filtered batch restore cannot combine --preview and --yes", nil)
 			}
 			result, err := service.RestoreTrashBatch(cmd.Context(), cfg, worklogs.TrashFilters{ListFilters: raw, StorageScope: worklogs.TrashScopeLocal}, dry)
 			if err != nil {
@@ -239,6 +265,9 @@ func (a *app) renderTrashDeleteTable(result worklogs.TrashDeleteResult, location
 		if err := renderTable(a.stdout, []string{"ID", "SCOPE", "ISSUE", "WINDOW", "DURATION", "DESCRIPTION", "REASON", "TRASHED"}, trashRows(result.Items, location)); err != nil {
 			return err
 		}
+		if _, plain := a.stdout.(plainOutput); plain {
+			return nil
+		}
 		counts := trashScopeCounts(result.Items)
 		_, err := fmt.Fprintf(a.stdout, "\nMatched: %d trash records (%d local, %d remote)\n", len(result.Items), counts[worklogs.TrashScopeLocal], counts[worklogs.TrashScopeRemote])
 		return err
@@ -249,6 +278,9 @@ func (a *app) renderTrashDeleteTable(result worklogs.TrashDeleteResult, location
 	}
 	if err := renderTable(a.stdout, []string{"ID"}, rows); err != nil {
 		return err
+	}
+	if _, plain := a.stdout.(plainOutput); plain {
+		return nil
 	}
 	counts := trashScopeCounts(result.Items)
 	_, err := fmt.Fprintf(a.stdout, "\nDeleted: %d trash records (%d local, %d remote)\n", len(result.DeletedIDs), counts[worklogs.TrashScopeLocal], counts[worklogs.TrashScopeRemote])
@@ -290,7 +322,7 @@ func (a *app) newTrashListCommand() *cobra.Command {
 		Short:   "List trashed worklogs",
 		Example: "  workledger trash list --today\n  workledger trash list --from 2026-05-14 --to 2026-05-16",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, false, "")
 			if err != nil {
 				return err
@@ -387,7 +419,7 @@ func (a *app) newTrashSearchCommand() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		Example: "  workledger trash search review --today\n  workledger trash search docs --from 2026-05-14 --to 2026-05-16",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, false, "")
 			if err != nil {
 				return err
@@ -466,7 +498,7 @@ func (a *app) newTrashShowCommand() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		Example: "  workledger trash show <id>",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, false, "")
 			if err != nil {
 				return err
@@ -489,7 +521,7 @@ func (a *app) newTrashShowCommand() *cobra.Command {
 func (a *app) handleTrashError(mode string, cfg config.EffectiveConfig, err error) error {
 	switch {
 	case errors.Is(err, worklogs.ErrTrashNotFound):
-		return a.fail(mode, 3, "not_found", "trash record not found", nil)
+		return a.fail(mode, 4, "not_found", "trash record not found", nil)
 	case errors.Is(err, worklogs.ErrValidation), errors.Is(err, worklogs.ErrConflict):
 		var validationErr worklogs.ValidationError
 		if errors.As(err, &validationErr) {

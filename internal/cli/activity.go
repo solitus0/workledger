@@ -34,7 +34,7 @@ func (a *app) newActivityListCommand() *cobra.Command {
 		Short: "List recent CLI and TUI activity",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			if limit < 1 || limit > activity.RetentionLimit {
 				return a.fail(mode, 2, "validation_error", fmt.Sprintf("activity limit must be between 1 and %d", activity.RetentionLimit), nil)
 			}
@@ -69,7 +69,7 @@ func (a *app) newActivityListCommand() *cobra.Command {
 	return cmd
 }
 
-func (a *app) startCLIActivity(root *cobra.Command, args []string) *cliActivityRun {
+func (a *app) startCLIActivity(ctx context.Context, root *cobra.Command, args []string) *cliActivityRun {
 	operation, ok := activityOperation(root, args)
 	if !ok {
 		return nil
@@ -81,7 +81,7 @@ func (a *app) startCLIActivity(root *cobra.Command, args []string) *cliActivityR
 	if !ok {
 		return &cliActivityRun{entry: activity.Entry{Operation: operation, Summary: summary, Attributes: attributes, StartedAt: startedAt}}
 	}
-	entry, err := service.Start(context.Background(), activity.StartInput{Source: activity.SourceCLI, Operation: operation, Summary: summary, Attributes: attributes, StartedAt: startedAt})
+	entry, err := service.Start(ctx, activity.StartInput{Source: activity.SourceCLI, Operation: operation, Summary: summary, Attributes: attributes, StartedAt: startedAt})
 	if err != nil {
 		_ = store.Close()
 		return &cliActivityRun{entry: activity.Entry{Operation: operation, Summary: summary, Attributes: attributes, StartedAt: startedAt}}
@@ -94,7 +94,7 @@ func (a *app) finishCLIActivity(run *cliActivityRun, exitCode int) {
 	if run == nil {
 		return
 	}
-	if run.service == nil && run.entry.Operation == "init" {
+	if run.service == nil && exitCode == 0 {
 		service, store, ok := openActivityService()
 		if ok {
 			entry, err := service.Start(context.Background(), activity.StartInput{Source: activity.SourceCLI, Operation: run.entry.Operation, Summary: run.entry.Summary, Attributes: run.entry.Attributes, StartedAt: run.entry.StartedAt})
@@ -114,7 +114,7 @@ func (a *app) finishCLIActivity(run *cliActivityRun, exitCode int) {
 	case 0:
 	case 6:
 		state = activity.StatePartial
-	case 130:
+	case 130, 143:
 		state = activity.StateCanceled
 	default:
 		state = activity.StateFailed
@@ -140,14 +140,20 @@ func activityOperation(root *cobra.Command, args []string) (string, bool) {
 	if len(args) == 0 || hasHelpArg(args) || strings.HasPrefix(args[0], "__complete") {
 		return "", false
 	}
-	if slicesContain(args, "--version") || slicesContain(args, "-v") {
-		return "version", true
-	}
 	cmd, _, err := root.Find(args)
-	if err != nil || cmd == root || !cmd.Runnable() || cmd.HasSubCommands() {
+	if err != nil || cmd == root || !cmd.Runnable() || cmd.HasSubCommands() || hasPreviewArg(args) {
 		return "", false
 	}
 	path := strings.TrimPrefix(cmd.CommandPath(), root.Name()+" ")
+	switch cmd.Name() {
+	case "doctor", "setup", "add", "fit", "fill", "update", "apply", "assign", "delete", "clear", "restore", "shift", "set", "reconcile", "retry", "push", "pull", "refresh", "check", "init", "tui":
+	case "jira-cloud", "jira-data-center", "clockify":
+		if cmd.Parent().Name() != "setup" {
+			return "", false
+		}
+	default:
+		return "", false
+	}
 	return strings.ReplaceAll(path, " ", "."), true
 }
 
@@ -246,6 +252,19 @@ func hasHelpArg(args []string) bool {
 func slicesContain(values []string, wanted string) bool {
 	for _, value := range values {
 		if value == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPreviewArg(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		switch arg {
+		case "--preview", "--preview=true", "--dry", "--dry=true", "-n", "-n=true":
 			return true
 		}
 	}

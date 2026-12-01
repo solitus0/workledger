@@ -7,16 +7,16 @@ Use only for onboarding, configuration, routing checks, and diagnostics.
 ```text
 workledger init
 workledger config
-workledger status
+workledger status check
 ```
 
-`workledger config` validates the effective config. `workledger status` checks config, local storage, env vars, routing, and adapter connectivity.
+`workledger config` validates the effective config. `workledger status` reports local readiness and `workledger status check` also probes storage writability and tracker connectivity.
 
 Clockify is optional. Status diagnostics report Clockify project-mapping warnings only when an active `clockify` configuration block exists. Jira routing without Clockify configured does not require Clockify mappings.
 
 ## Shell completion
 
-Workledger generates completion scripts for Bash, Zsh, and Fish. PowerShell is unsupported. Completion generation writes to stdout and does not require valid config or initialized SQLite storage.
+Workledger generates completion scripts for Bash, Zsh, Fish, and PowerShell. Completion generation writes to stdout and does not require valid config or initialized SQLite storage.
 
 For Zsh, install the script and initialize its completion directory before `compinit`:
 
@@ -53,7 +53,7 @@ Regenerate installed scripts after upgrading to a release that changes commands 
 ### Jira Cloud
 
 ```text
-workledger setup jira-cloud --instance main --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ
+workledger jira-cloud add main --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ
 ```
 
 Use for Atlassian Cloud with email + API token.
@@ -63,13 +63,13 @@ Use for Atlassian Cloud with email + API token.
 If one instance handles several Jira projects, repeat the flag:
 
 ```text
-workledger setup jira-cloud --instance main --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ --issue-prefix APP
+workledger jira-cloud add main --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ --issue-prefix APP
 ```
 
 ### Jira Data Center
 
 ```text
-workledger setup jira-data-center --instance dc --base-url https://jira.example.com --token-env JIRA_DC_TOKEN --issue-prefix OPS
+workledger jira-data-center add dc --base-url https://jira.example.com --token-env JIRA_DC_TOKEN --issue-prefix OPS
 ```
 
 Use for self-hosted Jira with token auth and no Cloud email/API-token pairing.
@@ -79,7 +79,7 @@ The same routing rule applies: `--issue-prefix OPS` tells Workledger that issue 
 ### Clockify
 
 ```text
-workledger setup clockify --workspace-id <workspace-id> --user-id <user-id> --api-key-env CLOCKIFY_API_KEY --project-map PROJ=Engineering
+workledger clockify setup --workspace-id <workspace-id> --user-id <user-id> --api-key-env CLOCKIFY_API_KEY --project-map PROJ=Engineering
 ```
 
 Validate project mappings before any push workflow.
@@ -98,7 +98,7 @@ export CLOCKIFY_API_KEY=...
 
 ```text
 workledger routing list
-workledger route explain PROJ-123
+workledger routing explain PROJ-123
 workledger clockify mappings validate
 ```
 
@@ -107,17 +107,17 @@ Use a real issue key for `route explain` when possible.
 After Jira setup, explain the expected result in plain language and verify it:
 
 ```text
-workledger route explain PROJ-123
+workledger routing explain PROJ-123
 ```
 
 The result should identify the Jira family and instance configured with `--issue-prefix PROJ`. If it is unmatched, add the missing project prefix to the correct instance. If it is ambiguous, remove the duplicate ownership rather than guessing which instance should receive worklogs.
 
 ## Initial remote pull
 
-After `workledger status` succeeds, make the first reconciliation action a pull covering every intended remote source and the complete window of the first push:
+After `workledger status check` succeeds, make the first reconciliation action a pull covering every intended remote source and the complete window of the first push:
 
 ```text
-workledger plan reconcile --pull --from <earliest-date-to-preserve> --to <end-of-first-push-window>
+workledger plan pull --from <earliest-date-to-preserve> --to <end-of-first-push-window>
 workledger plan show <plan-id>
 workledger plan apply <plan-id>
 ```
@@ -133,11 +133,11 @@ The pull window must contain the whole intended push window. Otherwise, push rec
 | Symptom | Layer | First command |
 | --- | --- | --- |
 | Config exists but setup seems ignored | config | `workledger config` |
-| Missing token error | env | `workledger status` |
-| Issue prefix routes incorrectly | routing | `workledger route explain PROJ-123` |
+| Missing token error | env | `workledger status check` |
+| Issue prefix routes incorrectly | routing | `workledger routing explain PROJ-123` |
 | Clockify project not selected | routing | `workledger clockify mappings validate` |
-| SQLite/local DB write failure | storage | `workledger status` |
-| Auth or API failure | connectivity | `workledger status` |
+| SQLite/local DB write failure | storage | `workledger status check` |
+| Auth or API failure | connectivity | `workledger status check` |
 
 ## Boundary
 

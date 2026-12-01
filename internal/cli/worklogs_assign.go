@@ -16,7 +16,7 @@ func (a *app) newWorklogsAssignCommand() *cobra.Command {
 		Args:    cobra.MinimumNArgs(1),
 		Example: "  workledger worklogs assign <id> <id> --issue PROJ-123 --dry",
 		RunE: func(cmd *cobra.Command, ids []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			cfg, service, cleanup, err := a.loadService(mode, !dry, "worklogs assign")
 			if err != nil {
 				return err

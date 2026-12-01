@@ -7,15 +7,14 @@ import (
 
 	"github.com/solitus0/workledger/internal/adapter/clockify"
 	"github.com/solitus0/workledger/internal/config"
+	"github.com/solitus0/workledger/internal/reconcile/model"
 )
 
 type clockifyPushDeps struct {
-	client      clockifyClient
-	cfg         *config.ClockifyConfig
-	projects    []clockify.Project
-	tagsByID    map[string]clockify.Tag
-	tagsByIssue map[string]clockify.Tag
-	tagErrors   map[string]error
+	client   clockifyClient
+	cfg      *config.ClockifyConfig
+	projects []clockify.Project
+	tagsByID map[string]clockify.Tag
 }
 
 type clockifyCtxKey int
@@ -31,9 +30,8 @@ func clockifyDepsFromCtx(ctx context.Context) (*clockifyPushDeps, bool) {
 	return d, ok
 }
 
-// prepareClockifyPushDeps fetches projects and tags once, then creates any missing issue-key
-// tags sequentially. Clockify workers share this result while other adapters run independently.
-func (s *Service) prepareClockifyPushDeps(ctx context.Context, cfg config.EffectiveConfig, items []PlanItem) (*clockifyPushDeps, error) {
+// prepareClockifyPushDeps performs read-only setup shared by the Clockify workers.
+func (s *Service) prepareClockifyPushDeps(ctx context.Context, cfg config.EffectiveConfig) (*clockifyPushDeps, error) {
 	clockifyCfg, err := config.ResolveClockifyConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("resolve Clockify configuration: %w", err)
@@ -51,58 +49,25 @@ func (s *Service) prepareClockifyPushDeps(ctx context.Context, cfg config.Effect
 		return nil, fmt.Errorf("list Clockify tags: %w", err)
 	}
 
-	deps := &clockifyPushDeps{
-		client:      client,
-		cfg:         clockifyCfg,
-		projects:    projects,
-		tagsByID:    tagsByID,
-		tagsByIssue: make(map[string]clockify.Tag),
-		tagErrors:   make(map[string]error),
-	}
+	return &clockifyPushDeps{client: client, cfg: clockifyCfg, projects: projects, tagsByID: tagsByID}, nil
+}
 
+func (deps *clockifyPushDeps) checkTagEligibility(items []PlanItem) error {
+	if clockifyCreateIssueTagIfMissing(deps.cfg) {
+		return nil
+	}
 	for _, item := range items {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		issueKey := item.TargetIssue
 		if item.PlannedAction == "delete" {
 			continue
 		}
-		if _, ok := deps.tagsByIssue[issueKey]; ok || deps.tagErrors[issueKey] != nil {
-			continue
+		if _, exists := findTagByName(deps.tagsByID, item.TargetIssue); !exists {
+			return fmt.Errorf("%w: issue tag %q is missing and configuration forbids creating it", ErrPrecondition, item.TargetIssue)
 		}
-		tag, tagExists := findTagByName(tagsByID, issueKey)
-		if !tagExists {
-			var shared []PlanItem
-			for _, candidate := range items {
-				if candidate.TargetIssue == issueKey {
-					shared = append(shared, candidate)
-				}
-			}
-			if err := s.validatePushSources(ctx, shared); err != nil {
-				deps.tagErrors[issueKey] = err
-				continue
-			}
-			if !clockifyCreateIssueTagIfMissing(clockifyCfg) {
-				deps.tagErrors[issueKey] = fmt.Errorf("issue tag %q is missing and config forbids creating it", issueKey)
-				continue
-			}
-			tag, err = client.CreateTag(ctx, clockifyCfg.WorkspaceID, issueKey)
-			if err != nil {
-				deps.tagErrors[issueKey] = fmt.Errorf("create Clockify issue tag: %w", err)
-				continue
-			}
-			tagsByID[tag.ID] = tag
-		}
-		deps.tagsByIssue[issueKey] = tag
 	}
-
-	return deps, nil
+	return nil
 }
 
-// applyClockifyPushItemWithDeps applies one plan item using pre-resolved projects and tags,
-// skipping the ListProjects and ListTags calls that would otherwise run per-item.
-func (s *Service) applyClockifyPushItemWithDeps(ctx context.Context, item PlanItem, deps *clockifyPushDeps) (result pushApplyResult, err error) {
+func (s *Service) applyClockifyPushItemWithDeps(ctx context.Context, item PlanItem, deps *clockifyPushDeps, verify func() error) (result pushApplyResult, err error) {
 	mutated := false
 	defer func() {
 		var unconfirmed *clockify.MutationError
@@ -110,13 +75,11 @@ func (s *Service) applyClockifyPushItemWithDeps(ctx context.Context, item PlanIt
 			err = &clockify.MutationError{Err: err}
 		}
 	}()
-	deleteEntries := func(entries []clockify.TimeEntry) error {
-		for _, entry := range entries {
-			if err := deps.client.DeleteTimeEntry(ctx, deps.cfg.WorkspaceID, entry.ID); err != nil {
-				return err
-			}
-			mutated = true
+	remove := func(entry clockify.TimeEntry) error {
+		if err := deps.client.DeleteTimeEntry(ctx, deps.cfg.WorkspaceID, entry.ID); err != nil {
+			return err
 		}
+		mutated = true
 		return nil
 	}
 	projectMatches := matchingProjects(deps.projects, item.InspectionSummary.ProjectName)
@@ -125,66 +88,62 @@ func (s *Service) applyClockifyPushItemWithDeps(ctx context.Context, item PlanIt
 	}
 	project := projectMatches[0]
 
-	tag, ok := deps.tagsByIssue[item.TargetIssue]
-	if !ok && item.PlannedAction != "delete" {
-		return pushApplyResult{}, fmt.Errorf("issue tag %q was not pre-resolved", item.TargetIssue)
+	if item.InspectionSummary.ProjectID != "" && item.InspectionSummary.ProjectID != project.ID {
+		return result, fmt.Errorf("%w: saved Clockify project changed. Prepare a fresh push plan", ErrPrecondition)
+	}
+	switch item.PlannedAction {
+	case "create", "replace", "delete":
+	default:
+		return result, fmt.Errorf("unsupported push action %q", item.PlannedAction)
 	}
 
+	entries, err := deps.client.ListUserTimeEntries(ctx, deps.cfg.WorkspaceID, deps.cfg.UserID, item.WindowFromUTC, item.WindowToUTC)
+	if err != nil {
+		return result, err
+	}
+	scope := filterEntriesByProject(filterEntriesByIssue(entries, deps.tagsByID, item.TargetIssue), project.ID)
+	scoped := buildClockifyScopedRows(scope, deps.tagsByID, item.TargetIssue)
+	var deletes []scopedRemoteRow[clockify.TimeEntry]
+	var creates []model.Row
 	switch item.PlannedAction {
 	case "create":
-		for _, row := range item.Payload {
-			if _, err := deps.client.CreateTimeEntry(ctx, deps.cfg.WorkspaceID, row, project.ID, []string{tag.ID}); err != nil {
-				return result, err
-			}
-			mutated = true
-		}
+		creates, err = remainingCreateRows(scoped, len(scope), item.Payload)
 	case "replace":
-		entries, err := deps.client.ListUserTimeEntries(ctx, deps.cfg.WorkspaceID, deps.cfg.UserID, item.WindowFromUTC, item.WindowToUTC)
-		if err != nil {
-			return result, err
-		}
-		scopeEntries := filterEntriesByProject(filterEntriesByIssue(entries, deps.tagsByID, item.TargetIssue), project.ID)
-		deleteRows, createRows := diffScopedRemoteRows(buildClockifyScopedRows(scopeEntries, deps.tagsByID, item.TargetIssue), item.Payload)
-		if len(deleteRows) > 0 {
-			if err := deleteEntries(scopedRemoteRawValues(deleteRows)); err != nil {
-				return result, err
-			}
-		}
-		deletedRows := scopedRemoteRowValues(deleteRows)
-		result.deletedRows = append(result.deletedRows, deletedRows...)
-		if archivedCount, err := s.archiveRemoteTrashRows(ctx, item, deletedRows); err != nil {
-			result.warnings = append(result.warnings, archiveWarning(item.TargetAdapterFamily, len(deletedRows), err))
-		} else {
-			result.trashArchivedCount += archivedCount
-		}
-		for _, row := range createRows {
-			if _, err := deps.client.CreateTimeEntry(ctx, deps.cfg.WorkspaceID, row, project.ID, []string{tag.ID}); err != nil {
-				return result, err
-			}
-			mutated = true
-		}
+		deletes, creates, err = reviewedReplacement(item, scoped, len(scope))
 	case "delete":
-		entries, err := deps.client.ListUserTimeEntries(ctx, deps.cfg.WorkspaceID, deps.cfg.UserID, item.WindowFromUTC, item.WindowToUTC)
-		if err != nil {
-			return result, err
-		}
-		scopeEntries := filterEntriesByProject(filterEntriesByIssue(entries, deps.tagsByID, item.TargetIssue), project.ID)
-		if len(scopeEntries) == 0 {
-			scopeEntries = findEntriesByTimeIntervals(entries, item.Payload)
-		}
-		deletedRows := normalizeDeletedClockifyRows(scopeEntries, deps.tagsByID, item.TargetIssue)
-		if err := deleteEntries(scopeEntries); err != nil {
-			return result, err
-		}
-		result.deletedRows = append(result.deletedRows, deletedRows...)
-		if archivedCount, err := s.archiveRemoteTrashRows(ctx, item, deletedRows); err != nil {
-			result.warnings = append(result.warnings, archiveWarning(item.TargetAdapterFamily, len(deletedRows), err))
-		} else {
-			result.trashArchivedCount += archivedCount
-		}
-	default:
-		return pushApplyResult{}, fmt.Errorf("unsupported push action %q", item.PlannedAction)
+		deletes = scoped
+		err = validateReviewedDeletes(item, scopedRemoteRowValues(deletes), len(scope))
+	}
+	if err != nil {
+		return result, err
+	}
+	if err := verify(); err != nil {
+		return result, err
 	}
 
+	var tag clockify.Tag
+	if len(creates) != 0 {
+		var exists bool
+		tag, exists = findTagByName(deps.tagsByID, item.TargetIssue)
+		if !exists {
+			if !clockifyCreateIssueTagIfMissing(deps.cfg) {
+				return result, fmt.Errorf("%w: issue tag %q is missing and configuration forbids creating it", ErrPrecondition, item.TargetIssue)
+			}
+			tag, err = deps.client.CreateTag(ctx, deps.cfg.WorkspaceID, item.TargetIssue)
+			if err != nil {
+				return result, fmt.Errorf("create Clockify issue tag: %w", err)
+			}
+			mutated = true
+		}
+	}
+	if err := deleteReviewedRows(ctx, s, item, deletes, &result, remove); err != nil {
+		return result, err
+	}
+	for _, row := range creates {
+		if _, err := deps.client.CreateTimeEntry(ctx, deps.cfg.WorkspaceID, row, project.ID, []string{tag.ID}); err != nil {
+			return result, err
+		}
+		mutated = true
+	}
 	return result, nil
 }

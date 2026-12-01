@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/mattn/go-isatty"
+	"github.com/muesli/cancelreader"
 	clockifyadapter "github.com/solitus0/workledger/internal/adapter/clockify"
 	"github.com/solitus0/workledger/internal/config"
 	statusservice "github.com/solitus0/workledger/internal/status"
@@ -27,33 +27,74 @@ var isTTYReader = func(r io.Reader) bool {
 }
 
 type promptInput struct {
-	reader io.Reader
-	lines  *bufio.Reader
+	ctx     context.Context
+	reader  io.Reader
+	writer  io.Writer
+	lines   *bufio.Reader
+	cleanup func()
+	enabled bool
 }
 
-func newPromptInput(r io.Reader) *promptInput {
-	return &promptInput{reader: r, lines: bufio.NewReader(r)}
+func (a *app) newPrompt(ctx context.Context, mode string) *promptInput {
+	return &promptInput{ctx: ctx, reader: a.stdin, writer: a.stderr, enabled: a.canPrompt(mode)}
+}
+
+func (p *promptInput) ask(label string) (string, error) {
+	if _, err := fmt.Fprintf(p.writer, "%s: ", label); err != nil {
+		return "", err
+	}
+	if p.lines == nil {
+		reader, cleanup, err := cancellableInput(p.ctx, p.reader)
+		if err != nil {
+			return "", err
+		}
+		p.lines, p.cleanup = bufio.NewReader(reader), cleanup
+	}
+	line, err := p.lines.ReadString('\n')
+	if ctxErr := p.ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func (p *promptInput) close() {
+	if p.cleanup != nil {
+		p.cleanup()
+	}
+}
+
+func cancellableInput(ctx context.Context, input io.Reader) (io.Reader, func(), error) {
+	reader, err := cancelreader.NewReader(input)
+	if err != nil {
+		return nil, nil, err
+	}
+	cancelled := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(cancelled)
+		reader.Cancel()
+	})
+	return reader, func() {
+		if !stop() {
+			<-cancelled
+		}
+		_ = reader.Close()
+	}, nil
 }
 
 func (p *promptInput) require(value, label string) (string, error) {
 	if strings.TrimSpace(value) != "" {
 		return strings.TrimSpace(value), nil
 	}
-	if !isTTYReader(p.reader) {
-		return "", fmt.Errorf("%s is required", label)
+	if p.enabled {
+		value, err := p.ask(label)
+		if err != nil || value != "" {
+			return value, err
+		}
 	}
-	if _, err := fmt.Fprintf(os.Stderr, "%s: ", label); err != nil {
-		return "", err
-	}
-	line, err := p.lines.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return "", fmt.Errorf("%s is required", label)
-	}
-	return line, nil
+	return "", fmt.Errorf("--%s is required", label)
 }
 
 func (p *promptInput) requireList(values []string, label string) ([]string, error) {
@@ -94,26 +135,34 @@ func (a *app) newSetupCommand() *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(a.newSetupJiraCloudCommand())
-	cmd.AddCommand(a.newSetupJiraDataCommand())
-	cmd.AddCommand(a.newSetupClockifyCommand())
+	cmd.AddCommand(a.newSetupJiraCloudCommand("jira-cloud"))
+	cmd.AddCommand(a.newSetupJiraDataCommand("jira-data-center"))
+	cmd.AddCommand(a.newSetupClockifyCommand("clockify"))
 	return cmd
 }
 
-func (a *app) newSetupJiraCloudCommand() *cobra.Command {
+func (a *app) newSetupJiraCloudCommand(name string) *cobra.Command {
 	var params config.SetupJiraCloudParams
 	cmd := &cobra.Command{
-		Use:   "jira-cloud",
+		Use:   name,
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Add a Jira Cloud instance",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mode := a.outputMode(cmd)
+			if len(args) == 1 {
+				if cmd.Flags().Changed("instance") {
+					return a.fail(mode, 2, "validation_error", "supply the instance name once", nil)
+				}
+				params.Instance = args[0]
+			}
 			if _, issues, err := config.ValidateExisting(); err != nil {
 				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
 			} else if len(issues) > 0 {
 				return a.fail(mode, 2, "validation_error", "config validation failed", issues)
 			}
 
-			prompts := newPromptInput(cmd.InOrStdin())
+			prompts := a.newPrompt(cmd.Context(), mode)
+			defer prompts.close()
 			var err error
 			if params.Instance, err = prompts.require(params.Instance, "instance"); err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
@@ -130,8 +179,19 @@ func (a *app) newSetupJiraCloudCommand() *cobra.Command {
 			if params.IssuePrefixes, err = prompts.requireList(params.IssuePrefixes, "issue-prefix"); err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
 			}
+			path, err := config.ConfigPath()
+			if err == nil {
+				_, err = config.WriteInitial(path)
+			}
+			if err != nil {
+				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
+			}
 			if err := config.AddJiraCloudInstance(params); err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
+			}
+			if prompts.lines != nil {
+				command := []string{"workledger", "jira-cloud", "add", params.Instance, "--base-url", params.BaseURL, "--email", params.Email, "--token-env", params.TokenEnv}
+				a.printSetupInvocation(command, params.IssuePrefixes)
 			}
 			return a.renderSetupResult(mode, map[string]any{
 				"created":        true,
@@ -150,20 +210,28 @@ func (a *app) newSetupJiraCloudCommand() *cobra.Command {
 	return cmd
 }
 
-func (a *app) newSetupJiraDataCommand() *cobra.Command {
+func (a *app) newSetupJiraDataCommand(name string) *cobra.Command {
 	var params config.SetupJiraDataParams
 	cmd := &cobra.Command{
-		Use:   "jira-data-center",
+		Use:   name,
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Add a Jira Data Center instance",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mode := a.outputMode(cmd)
+			if len(args) == 1 {
+				if cmd.Flags().Changed("instance") {
+					return a.fail(mode, 2, "validation_error", "supply the instance name once", nil)
+				}
+				params.Instance = args[0]
+			}
 			if _, issues, err := config.ValidateExisting(); err != nil {
 				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
 			} else if len(issues) > 0 {
 				return a.fail(mode, 2, "validation_error", "config validation failed", issues)
 			}
 
-			prompts := newPromptInput(cmd.InOrStdin())
+			prompts := a.newPrompt(cmd.Context(), mode)
+			defer prompts.close()
 			var err error
 			if params.Instance, err = prompts.require(params.Instance, "instance"); err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
@@ -177,8 +245,19 @@ func (a *app) newSetupJiraDataCommand() *cobra.Command {
 			if params.IssuePrefixes, err = prompts.requireList(params.IssuePrefixes, "issue-prefix"); err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
 			}
+			path, err := config.ConfigPath()
+			if err == nil {
+				_, err = config.WriteInitial(path)
+			}
+			if err != nil {
+				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
+			}
 			if err := config.AddJiraDataInstance(params); err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
+			}
+			if prompts.lines != nil {
+				command := []string{"workledger", "jira-data-center", "add", params.Instance, "--base-url", params.BaseURL, "--token-env", params.TokenEnv}
+				a.printSetupInvocation(command, params.IssuePrefixes)
 			}
 			return a.renderSetupResult(mode, map[string]any{
 				"created":        true,
@@ -196,42 +275,26 @@ func (a *app) newSetupJiraDataCommand() *cobra.Command {
 	return cmd
 }
 
-func (a *app) newSetupClockifyCommand() *cobra.Command {
+func (a *app) newSetupClockifyCommand(name string) *cobra.Command {
 	var projectMaps []string
 	params := config.SetupClockifyParams{APIKeyEnv: "CLOCKIFY_API_KEY"}
 	cmd := &cobra.Command{
-		Use:   "clockify",
+		Use:   name,
 		Short: "Add Clockify config",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			if _, issues, err := config.ValidateExisting(); err != nil {
 				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
 			} else if len(issues) > 0 {
 				return a.fail(mode, 2, "validation_error", "config validation failed", issues)
 			}
 
-			prompts := newPromptInput(cmd.InOrStdin())
+			prompts := a.newPrompt(cmd.Context(), mode)
+			defer prompts.close()
 			var err error
 			params.APIKeyEnv = strings.TrimSpace(params.APIKeyEnv)
 			if params.APIKeyEnv == "" {
 				params.APIKeyEnv = "CLOCKIFY_API_KEY"
-			}
-			if params.WorkspaceID == "" || params.UserID == "" {
-				user, err := a.currentClockifyUserFromEnv(cmd.Context(), params.APIKeyEnv)
-				if err != nil {
-					return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
-				}
-				if user != nil {
-					if params.WorkspaceID == "" {
-						params.WorkspaceID = strings.TrimSpace(user.ActiveWorkspace)
-						if params.WorkspaceID == "" {
-							params.WorkspaceID = strings.TrimSpace(user.DefaultWorkspace)
-						}
-					}
-					if params.UserID == "" {
-						params.UserID = strings.TrimSpace(user.ID)
-					}
-				}
 			}
 			if params.WorkspaceID, err = prompts.require(params.WorkspaceID, "workspace-id"); err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
@@ -244,8 +307,22 @@ func (a *app) newSetupClockifyCommand() *cobra.Command {
 			if err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
 			}
+			path, err := config.ConfigPath()
+			if err == nil {
+				_, err = config.WriteInitial(path)
+			}
+			if err != nil {
+				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
+			}
 			if err := config.UpsertClockifyConfig(params); err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
+			}
+			if prompts.lines != nil && !a.quiet {
+				command := []string{"workledger", "clockify", "setup", "--workspace-id", params.WorkspaceID, "--user-id", params.UserID, "--api-key-env", params.APIKeyEnv}
+				for _, projectMap := range projectMaps {
+					command = append(command, "--project-map", projectMap)
+				}
+				fmt.Fprintln(a.stderr, "Run:", shellCommand(command))
 			}
 			return a.renderSetupResult(mode, map[string]any{
 				"created":      true,
@@ -263,39 +340,62 @@ func (a *app) newSetupClockifyCommand() *cobra.Command {
 	return cmd
 }
 
+func (a *app) printSetupInvocation(command, prefixes []string) {
+	if a.quiet {
+		return
+	}
+	for _, prefix := range prefixes {
+		command = append(command, "--issue-prefix", prefix)
+	}
+	fmt.Fprintln(a.stderr, "Run:", shellCommand(command))
+}
+
 func (a *app) renderSetupResult(mode string, payload map[string]any) error {
 	if mode == "json" {
 		return a.writeJSON(payload)
 	}
 	adapter, _ := payload["adapter"].(string)
-	switch adapter {
-	case "jira-cloud", "jira-data-center":
-		tokenEnv, _ := payload["token_env"].(string)
-		_, _ = fmt.Fprintf(
-			a.stdout,
-			"Add this environment variable before running adapter commands:\n\nexport %s=...\n\nThen verify:\n  workledger status\n",
-			tokenEnv,
-		)
-	case "clockify":
-		apiKeyEnv, _ := payload["api_key_env"].(string)
-		_, _ = fmt.Fprintf(
-			a.stdout,
-			"Add this environment variable before running Clockify commands:\n\nexport %s=...\n\nThen verify:\n  workledger status\n",
-			apiKeyEnv,
-		)
-	default:
-		_, _ = fmt.Fprintf(a.stdout, "created %s\n", adapter)
+	if !a.quiet {
+		switch adapter {
+		case "jira-cloud", "jira-data-center":
+			tokenEnv, _ := payload["token_env"].(string)
+			_, _ = fmt.Fprintf(
+				a.stderr,
+				"Add this environment variable before running adapter commands:\n\nexport %s=...\n\nThen verify:\n  workledger status check\n",
+				tokenEnv,
+			)
+		case "clockify":
+			apiKeyEnv, _ := payload["api_key_env"].(string)
+			_, _ = fmt.Fprintf(
+				a.stderr,
+				"Add this environment variable before running Clockify commands:\n\nexport %s=...\n\nThen verify:\n  workledger status check\n",
+				apiKeyEnv,
+			)
+		}
 	}
-	return nil
+	_, err := fmt.Fprintln(a.stdout, "configured", adapter)
+	return err
 }
 
 func (a *app) newStatusCommand() *cobra.Command {
+	cmd := a.statusCommand("status", false)
+	cmd.AddCommand(a.statusCommand("check", true))
+	return cmd
+}
+
+func (a *app) statusCommand(name string, live bool) *cobra.Command {
 	return &cobra.Command{
-		Use:   "status",
+		Use:   name,
+		Args:  cobra.NoArgs,
 		Short: "Run local status diagnostics",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
-			report, err := statusservice.NewService().Check(cmd.Context())
+			mode := a.outputMode(cmd)
+			service := statusservice.NewService()
+			check := service.Local
+			if live {
+				check = service.Check
+			}
+			report, err := check(cmd.Context())
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					return exitError{code: 130}
@@ -304,6 +404,15 @@ func (a *app) newStatusCommand() *cobra.Command {
 			}
 			items := report.Items
 			exitCode := statusExitCode(items)
+			if exitCode != 0 {
+				return a.reportDiagnostic(mode, commandDiagnostic{Code: "status_failed", ExitCode: exitCode,
+					Message: "one or more checks failed", Details: map[string]any{"items": statusDiagnosticRows(items)}, Run: "workledger config --origin"})
+			}
+			for _, item := range items {
+				if item.Status == "warning" {
+					fmt.Fprintf(a.stderr, "Warning: %s: %s\n", item.Target, item.Message)
+				}
+			}
 
 			if mode == "json" {
 				rows := make([]map[string]any, 0, len(items))
@@ -322,9 +431,6 @@ func (a *app) newStatusCommand() *cobra.Command {
 				return err
 			}
 
-			if exitCode != 0 {
-				return exitError{code: exitCode}
-			}
 			return nil
 		},
 	}
@@ -339,6 +445,8 @@ func (a *app) newRoutingCommand() *cobra.Command {
 		},
 	}
 	cmd.AddCommand(a.newRoutingListCommand())
+	explain := a.newRouteExplainCommand()
+	cmd.AddCommand(explain)
 	return cmd
 }
 
@@ -347,7 +455,7 @@ func (a *app) newRoutingListCommand() *cobra.Command {
 		Use:   "list",
 		Short: "List routing rules",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, issues, err := config.ValidateExisting()
 			if err != nil {
 				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
@@ -397,7 +505,7 @@ func (a *app) newRouteExplainCommand() *cobra.Command {
 		Short: "Explain route ownership and reporting matches",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			issueKey := strings.TrimSpace(args[0])
 			if !worklogs.IsValidIssueKey(issueKey) {
 				return a.fail(mode, 2, "validation_error", "issue must match <PROJECTKEY>-<NUMBER>", nil)
@@ -438,6 +546,7 @@ func (a *app) newClockifyCommand() *cobra.Command {
 	}
 	mappings.AddCommand(a.newClockifyMappingsValidateCommand())
 	cmd.AddCommand(mappings)
+	cmd.AddCommand(a.newSetupClockifyCommand("setup"))
 	return cmd
 }
 
@@ -446,7 +555,7 @@ func (a *app) newClockifyMappingsValidateCommand() *cobra.Command {
 		Use:   "validate",
 		Short: "Validate Clockify project mappings",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode := outputMode(cmd)
+			mode := a.outputMode(cmd)
 			effective, issues, err := config.ValidateExisting()
 			if err != nil {
 				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
@@ -488,7 +597,7 @@ func (a *app) newClockifyMappingsValidateCommand() *cobra.Command {
 						status = "error"
 						message = "project not found"
 						if exitCode == 0 {
-							exitCode = 3
+							exitCode = 4
 						}
 					case 1:
 					default:
@@ -512,6 +621,18 @@ func (a *app) newClockifyMappingsValidateCommand() *cobra.Command {
 				rows = append(rows, clockifyMappingRow{Prefix: prefix, Project: project, Status: "warning", Message: "mapping prefix is not referenced by Jira routing"})
 			}
 
+			resolved := false
+			diagnostics := make([]map[string]any, 0)
+			for _, row := range rows {
+				resolved = resolved || row.Status == "ok"
+				if row.Status != "ok" {
+					diagnostics = append(diagnostics, map[string]any{"prefix": row.Prefix, "project": emptyToNil(row.Project), "status": row.Status, "message": row.Message})
+				}
+			}
+			if exitCode != 0 && !resolved {
+				return a.reportDiagnostic(mode, commandDiagnostic{Code: "clockify_mapping_failed", ExitCode: exitCode,
+					Message: "no Clockify mappings resolved", Run: "workledger config --origin", Details: diagnostics})
+			}
 			if mode == "json" {
 				items := make([]map[string]any, 0, len(rows))
 				for _, row := range rows {
@@ -530,7 +651,8 @@ func (a *app) newClockifyMappingsValidateCommand() *cobra.Command {
 			}
 
 			if exitCode != 0 {
-				return exitError{code: exitCode}
+				return a.reportDiagnostic(mode, commandDiagnostic{Code: "partial_success", ExitCode: 6,
+					Message: "some Clockify mappings failed", Run: "workledger config --origin", Details: diagnostics})
 			}
 			return nil
 		},
@@ -562,14 +684,22 @@ func statusExitCode(items []statusItem) int {
 		case statusservice.FailureValidation:
 			return 2
 		case statusservice.FailureNotFound:
-			return 3
-		case statusservice.FailureAuth:
 			return 4
+		case statusservice.FailureAuth:
+			return 3
 		case statusservice.FailureRemote:
-			return 5
+			return 1
 		}
 	}
 	return 0
+}
+
+func statusDiagnosticRows(items []statusItem) []map[string]string {
+	rows := make([]map[string]string, 0)
+	for _, item := range items {
+		rows = append(rows, map[string]string{"category": item.Category, "target": item.Target, "status": item.Status, "message": item.Message})
+	}
+	return rows
 }
 
 func routeExplanationJSON(explanation config.RouteExplanation) map[string]any {

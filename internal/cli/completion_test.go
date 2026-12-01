@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestCompletionCommandIsVisibleWithoutPowerShell(t *testing.T) {
+func TestCompletionCommandIsVisibleWithPowerShell(t *testing.T) {
 	rootHelp := runCLI(t, "--help")
 	if rootHelp.code != 0 || !strings.Contains(rootHelp.stdout, "completion") {
 		t.Fatalf("expected visible completion command, code=%d stdout=%s stderr=%s", rootHelp.code, rootHelp.stdout, rootHelp.stderr)
@@ -22,13 +22,9 @@ func TestCompletionCommandIsVisibleWithoutPowerShell(t *testing.T) {
 			t.Fatalf("expected completion help to contain %q, stdout=%s", shell, help.stdout)
 		}
 	}
-	if strings.Contains(strings.ToLower(help.stdout), "powershell") {
-		t.Fatalf("completion help must not advertise PowerShell, stdout=%s", help.stdout)
-	}
-
 	powerShell := runCLI(t, "completion", "powershell")
-	if powerShell.code == 0 || !strings.Contains(powerShell.stderr, `unknown command "powershell"`) {
-		t.Fatalf("expected PowerShell rejection, code=%d stdout=%s stderr=%s", powerShell.code, powerShell.stdout, powerShell.stderr)
+	if powerShell.code != 0 || !strings.Contains(powerShell.stdout, "Register-ArgumentCompleter") {
+		t.Fatalf("PowerShell completion: %+v", powerShell)
 	}
 }
 

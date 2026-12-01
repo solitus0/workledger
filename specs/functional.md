@@ -20,19 +20,33 @@ Placement rule:
 - [ ] FUNC-006: `workledger -h` shall render root help to stdout and exit `0`.
 - [ ] FUNC-007: `workledger --help` shall render root help to stdout and exit `0`.
 - [ ] FUNC-008: `workledger help` shall render root help to stdout and exit `0`.
-- [ ] FUNC-009: Every root, group, and leaf command shall accept `-h` and render command-specific plain-text help to stdout with exit code `0`.
+- [ ] FUNC-009: Every root, group, and leaf command shall accept `-h` and render concise command-specific help to stdout with exit code `0`.
 - [ ] FUNC-010: Every root, group, and leaf command shall accept `--help` and render command-specific plain-text help to stdout with exit code `0`.
 - [ ] FUNC-010a: Help for commands that accept date or time input shall name the accepted grammar for each relevant flag.
 - [ ] FUNC-010b: Help for commands that accept date or time input shall include at least one concrete accepted example per command.
 - [ ] FUNC-011: `workledger version` shall return the application version without requiring config presence.
 - [ ] FUNC-012: `workledger --version` shall behave like `workledger version`.
-- [ ] FUNC-013: `workledger -v` shall behave like `workledger version`.
+- [ ] FUNC-013: `-v` shall request verbose diagnostics. `version` and `--version` shall report the version.
 - [ ] FUNC-013a: Root help shall expose a Workledger-owned `completion` command.
-- [ ] FUNC-013b: `workledger completion` shall generate scripts only for `bash`, `zsh`, and `fish`; PowerShell shall not be supported or advertised.
+- [ ] FUNC-013b: `workledger completion` shall generate scripts for Bash, Zsh, Fish, and PowerShell. Explicit JSON mode shall wrap the shell and script fields in an object.
 - [ ] FUNC-013c: Completion script generation shall write the generated script to stdout and shall not require config or initialized SQLite storage.
 - [ ] FUNC-013e: Shell completion shall suggest fixed CLI enum values plus locally known worklog IDs, plan IDs, issue keys, local epic names, configured adapter instances, and configured Jira route profiles where relevant.
 - [ ] FUNC-013f: Missing or invalid local config or storage shall suppress only affected dynamic completion candidates without emitting an operator-facing error.
 - [ ] FUNC-013g: Locally known issue-key completion shall use the durable local issue catalog; rank used keys by latest active worklog `created_at`, unused issues by latest local update or cache refresh, and ties by issue key.
+
+## CLI Conventions
+- [ ] FUNC-CLI-01: Commands that return records shall accept `--json`, `--plain`, and `--output` with deterministic handling of mutually exclusive format selectors.
+- [ ] FUNC-CLI-02: Mutations that offer previews shall use `--preview` and accept the previous `--dry` spelling for compatibility.
+- [ ] FUNC-CLI-03: Required-input prompts shall use stderr and require terminals on stdin and stderr. CI, `--no-input`, and JSON shall suppress prompts by default. Explicit payload pipes remain available.
+- [ ] FUNC-CLI-04: `workledger help <command> --json` shall describe command paths, examples, flags, and visible children. Full help shall include command examples and a versioned documentation link.
+- [ ] FUNC-CLI-05: `--offline` shall reject actions that require remote access before requests or mutations.
+- [ ] FUNC-CLI-06: Permanent preset deletion shall require terminal confirmation or `--yes`.
+- [ ] FUNC-CLI-07: Push apply and retry shall require `--confirm <plan-id>` for selected execution groups that can delete records. Human output shall identify the scope and reviewed deletions before execution.
+- [ ] FUNC-CLI-08: Missing worklog duration and description shall prompt only in an eligible terminal. A duration shall always come from the operator.
+- [ ] FUNC-CLI-09: `issues apply --preview` shall show existing and proposed local fields. Automatic booking and relative shifts shall have an explicit replay guard for callers retrying the same request.
+- [ ] FUNC-CLI-10: `workledger help <command> --man` shall render a manual page from the same command definition as text and JSON help.
+- [ ] FUNC-CLI-11: Explicit payload reads from stdin shall honor interruption and `--timeout`. Invalid or missing batch input shall fail before provisioning the ledger.
+- [ ] FUNC-CLI-12: Single-worklog deletion shall support a read-only preview showing the complete row. A declined terminal confirmation for permanent deletion shall leave the target intact and report cancellation.
 
 ## Workspace Bootstrap
 - [ ] FUNC-014: `workledger init` shall prepare the local config path.
@@ -42,9 +56,9 @@ Placement rule:
 - [ ] FUNC-018: `workledger init` table output shall explicitly say when a valid config file already existed and was reused.
 - [ ] FUNC-019: `workledger init` shall fail clearly when the existing config file is invalid.
 - [ ] FUNC-020: `workledger init` shall write the active local base config plus a full commented adapter reference scaffold.
-- [ ] FUNC-021: `workledger init` shall bootstrap `default_output: table` in a new starter config.
-- [ ] FUNC-022: `workledger init` shall bootstrap `local_timezone: Europe/Vilnius` in a new starter config.
-- [ ] FUNC-023: `workledger init` shall bootstrap `storage.sqlite_path: ~/.local/share/workledger/worklogs.db` in a new starter config.
+- [ ] FUNC-021: `workledger init` shall leave output selection to the effective config and stdout terminal defaults.
+- [ ] FUNC-022: A new starter config shall leave the local timezone unset so commands use the system timezone unless an operator overrides it.
+- [ ] FUNC-023: A new starter config shall use the platform state directory for the ledger.
 - [ ] FUNC-024: `workledger init` shall bootstrap `worklogs.minimum_duration_seconds: 900`, `worklogs.daily_minimum_quota_seconds: 28800`, `worklogs.day_start: 08:00`, `worklogs.day_end: 17:00`, and `worklogs.daily_lunch: 12:00-12:45` in a new starter config, with comments that `daily_minimum_quota_seconds` is for `workledger worklogs context` and that `day_start`, `day_end`, and `daily_lunch` are for context analysis and automatic worklog placement.
 - [ ] FUNC-025: `workledger init` shall write commented adapter reference scaffolds for `clockify`, `jira_cloud`, and `jira_data_center`.
 - [ ] FUNC-026: The commented Clockify reference scaffold shall include a `project_mapping` example.
@@ -59,8 +73,8 @@ Placement rule:
 - [ ] FUNC-035: `workledger init` shall attempt SQLite path provisioning and schema bootstrap from configured `storage.sqlite_path` even when a valid config file already exists.
 - [ ] FUNC-036: `workledger init` shall support `table` output.
 - [ ] FUNC-037: `workledger init` shall support `json` output.
-- [ ] FUNC-037a: Ordinary commands shall never create or repair the SQLite schema during startup.
-- [ ] FUNC-037b: Ordinary commands shall fail clearly when the configured SQLite file is missing, saying the SQLite store is not ready and telling the operator to run `workledger init`.
+- [ ] FUNC-037a: Read commands and previews shall never create or repair SQLite storage.
+- [ ] FUNC-037b: When the default ledger is absent, local reads and previews shall operate on an empty ledger and the first local write may provision it. An explicitly configured missing ledger shall require `workledger init`.
 - [ ] FUNC-037c: Ordinary commands shall fail clearly before feature SQL runs when the configured SQLite schema is outdated or mismatched, telling the operator to run `workledger init` to repair it.
 - [ ] FUNC-037d: Ordinary commands shall reject saved-plan schemas that still contain legacy item-level `applied_state`, `applied_at`, or `apply_message` columns until `workledger init` migrates them.
 
@@ -77,24 +91,24 @@ Placement rule:
 - [ ] FUNC-045b: Jira setup documentation and command help shall explain in plain language that `--issue-prefix` creates the default routing rule used to decide which configured Jira instance owns an issue; it is not a setup-time filter or display label.
 - [ ] FUNC-045c: Jira Cloud setup shall write every `--issue-prefix` value to `jira_cloud.instances.<instance>.routing.profiles.default.issue_prefixes`.
 - [ ] FUNC-046: `workledger setup jira-cloud` shall fail when the target instance name already exists.
-- [ ] FUNC-047: `workledger setup jira-cloud` table output shall print an `export <token-env>=...` hint.
-- [ ] FUNC-048: `workledger setup jira-cloud` table output shall print `workledger status` after the export hint.
+- [ ] FUNC-047: Jira Cloud setup shall send the token environment-variable hint to stderr.
+- [ ] FUNC-048: Jira Cloud setup shall send the `workledger status check` hint to stderr.
 - [ ] FUNC-049: `workledger setup jira-data-center` shall append one Jira Data Center instance block to an existing valid local config.
 - [ ] FUNC-050: `workledger setup jira-data-center` shall accept `--instance`, `--base-url`, `--token-env`, and repeated `--issue-prefix`.
 - [ ] FUNC-051: `workledger setup jira-data-center` shall write `jira_data_center.instances.<instance>.auth.bearer.token_env`.
 - [ ] FUNC-052: `workledger setup jira-data-center` shall write `jira_data_center.instances.<instance>.routing.profiles.default.issue_prefixes`.
-- [ ] FUNC-053: `workledger setup jira-data-center` table output shall print an `export <token-env>=...` hint.
-- [ ] FUNC-054: `workledger setup jira-data-center` table output shall print `workledger status` after the export hint.
+- [ ] FUNC-053: Jira Data Center setup shall send the token environment-variable hint to stderr.
+- [ ] FUNC-054: Jira Data Center setup shall send the `workledger status check` hint to stderr.
 - [ ] FUNC-055: `workledger setup clockify` shall append one active Clockify block to an existing valid local config.
 - [ ] FUNC-056: `workledger setup clockify` shall accept `--workspace-id`, `--user-id`, `--api-key-env`, and repeated `--project-map PREFIX=PROJECT`.
 - [ ] FUNC-057: `workledger setup clockify` shall default `--api-key-env` to `CLOCKIFY_API_KEY`.
 - [ ] FUNC-058: `workledger setup clockify` shall fail when an active `clockify` block already exists.
 - [ ] FUNC-059: `workledger setup clockify` shall write `clockify.auth.api_key_env`.
 - [ ] FUNC-060: `workledger setup clockify` may write `clockify.project_mapping.issue_prefixes`.
-- [ ] FUNC-061: `workledger status` shall run local config validation, env-var checks, routing checks, and adapter connectivity checks by default.
+- [ ] FUNC-061: `workledger status` shall report local config, storage, environment, and routing state without contacting services or writing to disk.
 - [ ] FUNC-061a: Status diagnostics shall emit Clockify project-mapping warnings only when an active `clockify` configuration block exists.
-- [ ] FUNC-070a: Local `status` checks shall validate the effective `storage.sqlite_path`, including DB-file writability when present, parent-directory writability, and whether SQLite sidecar files can be created.
-- [ ] FUNC-070b: Bare `workledger status` shall include the local storage writability check.
+- [ ] FUNC-070a: `workledger status check` shall check local file and directory writability, including SQLite sidecar feasibility, and check configured adapters.
+- [ ] FUNC-070b: Bare `workledger status` shall succeed with no config or ledger and describe the effective defaults and initialization state.
 
 ## Routing Commands
 - [ ] FUNC-071: `workledger routing list` shall emit configured Jira routing inventory across all configured Jira families and instances.
@@ -110,22 +124,22 @@ Placement rule:
 - [ ] FUNC-081: `workledger clockify mappings validate` shall validate mapped project names against live Clockify projects in the configured workspace.
 
 ## Status Connectivity
-- [ ] FUNC-082: `workledger status` shall inspect every configured adapter family and configured adapter instance owned by each family.
-- [ ] FUNC-083: `workledger status` connectivity checks shall cover `clockify`, `jira-cloud`, and `jira-data-center`.
+- [ ] FUNC-082: `workledger status check` shall inspect every configured adapter family and configured adapter instance owned by each family.
+- [ ] FUNC-083: `workledger status check` connectivity checks shall cover `clockify`, `jira-cloud`, and `jira-data-center`.
 - [ ] FUNC-084: Clockify connectivity checks shall expose one implicit configured adapter instance named `clockify` at runtime without changing the YAML `clockify:` block shape.
-- [ ] FUNC-087: `workledger status` shall verify Clockify API reachability and credential acceptance when Clockify is configured.
-- [ ] FUNC-088: `workledger status` shall confirm the authenticated Clockify user `id` exactly matches configured `clockify.user_id`.
-- [ ] FUNC-089: `workledger status` shall confirm the configured `clockify.workspace_id` is visible through `activeWorkspace` or `defaultWorkspace`.
-- [ ] FUNC-090: `workledger status` shall confirm configured Clockify workspaces and configured Jira targets are readable.
-- [ ] FUNC-091: `workledger status` shall return no connectivity rows when no adapter families are configured.
-- [ ] FUNC-092: `workledger status` shall skip connectivity rows for adapter families with zero configured targets.
+- [ ] FUNC-087: `workledger status check` shall verify Clockify API reachability and credential acceptance when Clockify is configured.
+- [ ] FUNC-088: `workledger status check` shall confirm the authenticated Clockify user `id` exactly matches configured `clockify.user_id`.
+- [ ] FUNC-089: `workledger status check` shall confirm the configured `clockify.workspace_id` is visible through `activeWorkspace` or `defaultWorkspace`.
+- [ ] FUNC-090: `workledger status check` shall confirm configured Clockify workspaces and configured Jira targets are readable.
+- [ ] FUNC-091: `workledger status check` shall return no connectivity rows when no adapter families are configured.
+- [ ] FUNC-092: `workledger status check` shall skip connectivity rows for adapter families with zero configured targets.
 
 ## Totals Commands
 - [ ] FUNC-093: `workledger totals` shall compare canonical local booked time against every configured adapter target for one selected date window.
 - [ ] FUNC-094: `workledger totals --adapter=clockify` shall compare canonical local booked time against Clockify remote booked time for one selected date window.
 - [ ] FUNC-095: `workledger totals --adapter=jira-cloud` shall compare canonical local booked time against Jira Cloud remote booked time for one selected date window.
 - [ ] FUNC-096: `workledger totals --adapter=jira-data-center` shall compare canonical local booked time against Jira Data Center remote booked time for one selected date window.
-- [ ] FUNC-097: `workledger totals` shall require exactly one selected date window supplied by `--from` plus `--to` or by exactly one date-window shortcut selector.
+- [ ] FUNC-097: `workledger totals` shall default to today when a date window is omitted.
 - [ ] FUNC-098: `workledger totals` shall support `--progress=auto|bar|plain|off`.
 - [ ] FUNC-098a: `workledger totals --adapter=clockify --instance clockify` shall select the implicit configured Clockify instance.
 - [ ] FUNC-099: `workledger totals --adapter=jira-cloud` shall require `--instance <name>` when more than one `jira_cloud` instance is configured.
@@ -150,7 +164,7 @@ Placement rule:
 - [ ] FUNC-111: Planning issue selectors shall preserve operator-supplied issue order.
 
 ## Worklog Listing
-- [ ] FUNC-112: `workledger worklogs list` shall require an explicit time selector unless `--epic` or `--unassigned` is supplied; those filters without time selectors shall include all stored dates.
+- [ ] FUNC-112: `workledger worklogs list` shall default to today. Epic, unassigned, and metadata filters without a time selector shall search all dates.
 - [ ] FUNC-113: `workledger worklogs list` shall render active local worklogs within the selected time scope, excluding trash and additional remote rows.
 - [ ] FUNC-115: `workledger worklogs list` shall support active-worklog selectors.
 - [ ] FUNC-115a: `workledger worklogs list --epic <NAME>` shall match the exact trimmed, case-sensitive local epic name through each issue's current catalog membership, intersect with supplied issue, issue-prefix, and date selectors, and return an empty successful result for an unknown or unused epic. Blank or non-single-line names shall fail validation.
@@ -173,7 +187,7 @@ Placement rule:
 
 ## Worklog Creation
 - [ ] FUNC-136: `workledger worklogs add` shall accept optional `--issue <KEY>`; omitted or empty keys shall create independent unassigned local worklogs, while supplied nonempty keys shall pass canonical validation.
-- [ ] FUNC-137: `workledger worklogs add` shall require exactly one of `--started <LocalTimestamp>`, `--started-utc <RFC3339UTC>`, `--fit`, or `--fill`.
+- [ ] FUNC-137: `workledger worklogs add` shall fit by default unless an explicit start or legacy placement mode is supplied. `worklogs fit` and `worklogs fill` shall select the corresponding placement directly.
 - [ ] FUNC-138: `workledger worklogs add` shall require `--duration <GoDuration>`.
 - [ ] FUNC-139: `workledger worklogs add` shall require `--description <text>`.
 - [ ] FUNC-140: `workledger worklogs add` shall accept description input through a flag.
@@ -214,7 +228,7 @@ Placement rule:
 - [ ] FUNC-151a: `workledger presets` shall provide `add`, `list`, `show`, `update`, `delete`, and `apply` subcommands for operator-local reusable worklog presets.
 - [ ] FUNC-151b: A preset shall contain a unique lowercase slug, optional issue key, local `HH:MM` start time, duration, and description; a keyless preset shall create independent unassigned worklogs.
 - [ ] FUNC-151c: `workledger presets update <slug>` shall support patch-style `--name`, `--issue`, `--start`, `--duration`, and `--description` flags and require at least one field.
-- [ ] FUNC-151d: `workledger presets apply <slug> --date <value>` shall create exactly one canonical local worklog by combining the selected local date with the preset start time.
+- [ ] FUNC-151d: `workledger presets apply <slug> --date <value>` shall create exactly one canonical local worklog by combining the requested date with the preset start. The date defaults to today.
 - [ ] FUNC-151e: Preset application shall accept one-off `--issue`, `--start`, `--duration`, and `--description` overrides without mutating the preset.
 - [ ] FUNC-151f: Preset application shall support `--dry` and `--force` with the same preview, duplicate, and overlap semantics as single-record `worklogs add`.
 - [ ] FUNC-151g: Preset `--date` shall accept `YYYY-MM-DD`, `today`, `yesterday`, `tomorrow`, `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, and signed day offsets in `+Nd` or `-Nd` form.
@@ -243,7 +257,7 @@ Placement rule:
 - [ ] FUNC-162: `workledger worklogs apply --dry` shall validate and preview without writing.
 - [ ] FUNC-163: `workledger worklogs apply --force` shall bypass duplicate or overlap rejection explicitly.
 - [ ] FUNC-164: `workledger worklogs apply` shall support exactly one payload source per invocation: `--file <path>` or `--stdin`.
-- [ ] FUNC-165: `workledger worklogs apply` shall reject an invocation when neither payload source is provided.
+- [ ] FUNC-165: Batch apply shall accept explicitly selected stdin via `--file -` or the retained `--stdin` flag. Missing input shall produce a usage error.
 - [ ] FUNC-166: `workledger worklogs apply` shall reject an invocation when both payload sources are provided.
 - [ ] FUNC-167: `workledger worklogs apply` shall treat payload construction as external to the CLI.
 - [ ] FUNC-168: `workledger worklogs apply` shall return a deterministic would-apply summary plus per-operation results for successful dry-runs.
@@ -256,7 +270,7 @@ Placement rule:
 - [ ] FUNC-171: `workledger worklogs delete <id>` shall delete exactly one active local worklog.
 - [ ] FUNC-172: `workledger worklogs delete <id>` shall remove the selected worklog from the active worklog set.
 - [ ] FUNC-173: `workledger worklogs delete <id>` shall atomically move the selected active local worklog into local trash.
-- [ ] FUNC-174: `workledger worklogs delete` shall not expose delete-mode flags.
+- [ ] FUNC-174: `workledger worklogs delete` shall support read-only previews for ID and filtered selectors.
 - [ ] FUNC-175: `workledger worklogs delete <id>` shall remain non-interactive once validation passes.
 - [ ] FUNC-176: `workledger worklogs delete <id>` shall return deterministic success output with `id`, `trash_id`, `issue_key`, and `deleted_at`.
 - [ ] FUNC-177: `workledger worklogs delete <id>` shall be local-only.
@@ -265,7 +279,7 @@ Placement rule:
 - [ ] FUNC-178: Filtered batch delete shall be available through the `workledger worklogs delete` command family.
 - [ ] FUNC-179: Filtered batch delete shall reuse active-worklog selectors.
 - [ ] FUNC-180: Filtered batch delete shall accept any non-empty valid selector subset from the active-worklog selector set.
-- [ ] FUNC-181: Filtered batch delete shall require `--yes` for execution.
+- [ ] FUNC-181: Filtered batch deletion shall execute without confirmation after validating a nonempty selector. `--yes` shall remain accepted.
 - [ ] FUNC-182: Filtered batch delete shall atomically move every matched active worklog into local trash when executed.
 - [ ] FUNC-183: Single-delete by `<id>` and filtered batch-delete selectors shall be mutually exclusive modes.
 - [ ] FUNC-184: Filtered batch delete shall be a valid no-op when zero active worklogs match the selector set.
@@ -328,7 +342,7 @@ Placement rule:
 
 ## Reconcile Planning
 - [ ] FUNC-229: `workledger plan reconcile` shall create remote-sync plans.
-- [ ] FUNC-230: `workledger plan reconcile` shall default to push when neither `--pull` nor `--push` is supplied.
+- [ ] FUNC-230: `workledger plan push` and `workledger plan pull` shall prepare saved plans for the named direction. `plan reconcile` shall retain its compatibility syntax.
 - [ ] FUNC-230a: `workledger plan reconcile` shall fail validation when both `--pull` and `--push` are supplied.
 - [ ] FUNC-230b: Onboarding documentation and skills shall instruct operators to create, review, and apply a pull plan from every intended remote source for the complete first-push date window before creating a push plan, because push reconciliation may delete remote-only rows in that window.
 - [ ] FUNC-231: `workledger plan reconcile` without `--adapter` or `--instance` shall target all configured reconcile-capable targets.
@@ -376,7 +390,7 @@ Placement rule:
 - [ ] FUNC-251: `workledger plan show` shall report `planned_action` per scope.
 - [ ] FUNC-252: `workledger plan show` shall report comparison status per scope.
 - [ ] FUNC-253: `workledger plan show` shall report target adapter family, route profile when present, target issue, saved reconcile time window, local row count, remote row count, saved change counts, and execution state per scope.
-- [ ] FUNC-253b: Human-readable `workledger plan show` output shall render one compact table row per scope with explicit `PROFILE`, `LOCAL`, `REMOTE`, `MATCH`, `CREATE`, and `DELETE` columns.
+- [ ] FUNC-253b: Human plan review shall show scope counts and the concrete remote rows scheduled for deletion, including their times, duration, and description.
 - [ ] FUNC-253c: When saved diff metrics are unavailable, human-readable `workledger plan show` output shall render `-` in `MATCH`, `CREATE`, and `DELETE` without any additional detail line.
 - [ ] FUNC-253a: `workledger plan show` shall limit rendered scopes to saved plan items whose `plan_status` is `ready` by default; `workledger plan show --all` shall render all saved plan items regardless of status.
 
@@ -389,7 +403,7 @@ Placement rule:
 
 ## Plan Apply
 - [ ] FUNC-259: `workledger plan apply` shall load the requested plan ID when provided.
-- [ ] FUNC-260: `workledger plan apply` shall load the most recent saved plan when no plan ID is provided.
+- [ ] FUNC-260: `workledger plan apply` shall require an explicit plan ID.
 - [ ] FUNC-261: `workledger plan apply` shall build tasks only from `ready` items whose execution state is `not_attempted`.
 - [ ] FUNC-262: `workledger plan apply` shall fail validation when the saved plan contains zero unapplied `ready` items.
 - [ ] FUNC-263: `workledger plan apply` shall use the saved scope definition and saved payload snapshot for execution.
@@ -402,7 +416,7 @@ Placement rule:
 - [ ] FUNC-268a: A saved plan shall set `applied_at` only after every actionable item has terminally succeeded.
 - [ ] FUNC-268b: Apply and retry results shall retain completed results on cancellation or fatal failure, report applied, failed-or-uncertain, excluded, and selected-but-unattempted scope counts, and include each processed scope's adapter family, instance, effective execution state, message, and existing trash and warning details in `scope_results`; CLI table output shall expose failed and uncertain scope errors, and JSON shall include `unattempted_count`.
 - [ ] FUNC-269: `workledger plan apply` for `plan_direction=pull` shall merge the saved normalized remote payload into canonical local SQLite state.
-- [ ] FUNC-270: `workledger plan apply` for `plan_direction=push` shall re-discover current remote worklogs inside the saved issue/window scope at execution time when cleanup is required.
+- [ ] FUNC-270: Push execution shall re-read its remote scope and refuse a deletion that was absent from or changed since the saved review. A create-only scope shall converge when all desired rows already exist, create only missing rows after a safe partial write, and refuse unrelated moves into the scope.
 - [ ] FUNC-271: `workledger plan apply` for `plan_direction=push` shall apply apply-time remote cleanup only for remote rows inside the saved target scope that are unmatched by the saved payload before creating missing replacement worklogs.
 - [ ] FUNC-271a: `workledger plan apply` for `plan_direction=pull` shall archive local active rows removed by the saved merge into `workledger trash`.
 - [ ] FUNC-271b: `workledger plan apply` for `plan_direction=push` shall archive successfully deleted remote cleanup rows into `workledger trash`.
@@ -454,21 +468,21 @@ Placement rule:
 - [ ] FUNC-318: `workledger worklogs update <id> --issue <new-key>` shall mutate the active local worklog in place without persisting delete intent for the previous issue allocation.
 
 ## Trash Commands
-- [ ] FUNC-318a: `workledger trash list` shall require at least one explicit time selector from the shared date-window selector family.
+- [ ] FUNC-318a: `workledger trash list` shall default to today.
 - [ ] FUNC-318b: `workledger trash list` shall support `--issue` and `--issue-prefix` filters and date-window selectors.
-- [ ] FUNC-318c: `workledger trash search <query>` shall require at least one explicit time selector from the shared date-window selector family.
+- [ ] FUNC-318c: `workledger trash search <query>` shall search all archived dates unless narrowed by a date selector.
 - [ ] FUNC-318d: `workledger trash search <query>` shall search trashed `description` values by partial, case-insensitive literal substring match.
 - [ ] FUNC-318e: `workledger trash show <id>` shall load one archived trash row by trash archive ID.
 - [ ] FUNC-318f: `workledger trash` records shall expose whether the archived row origin is `local` or `remote`.
 - [ ] FUNC-318g: `trash list` and `trash search` shall accept `--scope local|remote`; omission shall include both storage scopes.
 - [ ] FUNC-318h: `trash restore <id>` shall restore one local trash row under its original worklog ID and consume the trash row atomically.
-- [ ] FUNC-318i: Filtered `trash restore` shall reuse trash issue and original-start date selectors, require exactly one of `--dry` or `--yes`, restore only local rows, and reject ID mode combined with batch flags.
+- [ ] FUNC-318i: Filtered trash restore shall reuse the trash selectors and support a read-only preview. Restore shall select only local rows and reject ID mode combined with selectors.
 - [ ] FUNC-318j: Trash restoration shall have no force or partial mode; any active-ID, duplicate, overlap, internal-batch, or confirmed-membership conflict shall reject the complete operation without consuming trash.
 - [ ] FUNC-318k: Remote trash and local trash without `source_worklog_id` shall remain audit-only and non-restorable.
-- [ ] FUNC-318l: `workledger trash delete <id>` shall permanently remove one local or remote trash record after exactly one of `--dry` or `--yes` is supplied.
+- [ ] FUNC-318l: Single permanent trash deletion shall require a terminal y/N confirmation or `--yes`. `--preview` shall list the matched entry without writing.
 - [ ] FUNC-318m: Filtered `trash delete` shall reuse issue, issue-prefix, original-start date, and scope selectors and shall accept `--trashed-within <GoDuration>` over `trashed_at`.
-- [ ] FUNC-318n: Filtered `trash delete` shall require at least one selector, treat `--scope` as sufficient, combine selectors with AND semantics, and require exactly one of `--dry` or `--yes`.
-- [ ] FUNC-318o: `workledger trash clear` shall target all local and remote trash records, accept no selectors, and require exactly one of `--dry` or `--yes`.
+- [ ] FUNC-318n: Filtered permanent trash deletion shall require at least one selector and a terminal y/N confirmation or `--yes`. `--preview` shall list the matched entries without writing.
+- [ ] FUNC-318o: `workledger trash clear` shall show the local and remote blast radius and require `--confirm all-trash`. `--preview` shall list the matched entries without writing.
 - [ ] FUNC-318p: Permanent trash deletion shall remove only local SQLite trash records and shall not mutate active worklogs, saved plans, or remote services.
 - [ ] FUNC-318q: Permanent trash deletion and clear shall remain CLI-only.
 
@@ -476,11 +490,11 @@ Placement rule:
 - [ ] FUNC-319: Workledger shall persist diagnostic CLI and TUI activity in the configured local SQLite store with source, canonical operation, safe summary and attributes, lifecycle state, UTC timestamps, duration, optional exit code, and sanitized failure details.
 - [ ] FUNC-319a: Activity history shall retain the newest 500 entries in deterministic `started_at desc`, then `id desc` order and shall remain diagnostic rather than an immutable audit log.
 - [ ] FUNC-319b: CLI activity shall be best-effort and silent, shall never change stdout, stderr, or exit status, and shall be omitted when valid configuration and compatible SQLite storage are unavailable.
-- [ ] FUNC-319c: CLI activity shall record resolvable executable leaf commands, including validation failures, dry runs, completion generation, version, activity listing, and TUI, while excluding help, unknown commands, and hidden completion callbacks.
+- [ ] FUNC-319c: CLI activity shall record mutation and explicit operational commands. Read commands, previews, help, version, and completion shall never write activity.
 - [ ] FUNC-319d: CLI activity shall persist canonical command paths and allow-listed identifiers or selectors only and shall not persist raw argv, descriptions, search text, URLs, emails, paths, configuration values, input payloads, or credential-related values.
-- [ ] FUNC-319e: CLI terminal activity states shall map exit `0` to `succeeded`, exit `6` to `partial`, exit `130` to `canceled`, and other non-zero exits to `failed`.
+- [ ] FUNC-319e: CLI terminal activity states shall map exit `0` to `succeeded`, exit `6` to `partial`, exit `130` or `143` to `canceled`, and other non-zero exits to `failed`.
 - [ ] FUNC-319f: `workledger activity list` shall support table and JSON output, default `--limit` to 50, accept limits from 1 through 500, and support optional `--source=cli|tui` and `--state=running|succeeded|failed|partial|canceled` filters.
-- [ ] FUNC-319g: `workledger activity list` shall exclude its own running entry from the current result while retaining its completed entry for later reads.
+- [ ] FUNC-319g: `workledger activity list` shall read the existing history without writing a record about the invocation.
 
 ## TUI
 - [ ] FUNC-303naa: Worklogs shall provide an all-dates oldest-first Unassigned list alongside Day, Week, and Month. Day and Unassigned lists shall distinguish focus from marked records; Space shall toggle and advance, `v` and `V` shall select and unselect contiguous ranges with reversible shrinking, Ctrl+A shall mark all current matches, and Esc shall finish a range before clearing marks and then filters. Navigation shall include arrows, paging, Home, and End; search editing shall retain text-input behavior.

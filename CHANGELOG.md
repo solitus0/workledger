@@ -7,6 +7,18 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+- `--json`, `--plain`, and `--preview`, structured command help, generated man pages, and PowerShell completion.
+- A config-free local ledger with platform and XDG paths, configuration provenance, and explicit live checks through `status check`.
+- Named confirmation and exact deletion review for destructive pushes. A changed remote deletion set requires a new plan.
+- Review tokens for safe retries of automatic placement and relative shift.
+
+### Changed
+- **CLI migration.** Errors moved to stderr. Scripts should read the error envelope there and use `3` for auth or permission, `4` for missing resources, and `5` for conflicts or preconditions. Success JSON keeps its existing fields. Use `--version` for version and `-v` for verbosity.
+- Permanent trash clearing now requires `--confirm all-trash`. Use `--preview` to see the affected records.
+- Mixed adapter totals exit `6`. JSON mode suppresses progress so stderr has a single diagnostic on errors.
+- Bare `status` and `init` are local. Use `status check` for tracker connectivity and provide Clockify IDs explicitly during setup.
+
 ## [0.1.13] - 2026-11-22
 
 ### Added

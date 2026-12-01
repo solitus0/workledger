@@ -81,7 +81,7 @@ Placement rule:
 - [ ] NFR-042: `worklogs.id` shall be the canonical local worklog identity for active rows.
 - [ ] NFR-043: Local deletion shall not introduce a second persisted identity for removed worklogs.
 - [ ] NFR-044: Remote worklog identifiers shall not be persisted as canonical local identity.
-- [ ] NFR-045: Remote worklog identifiers observed during adapter reads shall be transient execution handles only.
+- [ ] NFR-045: Remote worklog identifiers shall be execution handles only. Saved push reviews may retain them to bind approval to specific deletions.
 - [ ] NFR-046: Remote segmentation shall not define local worklog identity when the same issue/window allocation is observed again.
 - [ ] NFR-047: Adapter target identity shall use adapter family plus configured target name from YAML.
 - [ ] NFR-048: `target_adapter_instance` shall store the configured YAML target name.
@@ -90,8 +90,8 @@ Placement rule:
 - [ ] NFR-051: CLI `--adapter` values such as `jira-cloud` shall normalize to persisted YAML form before store access.
 
 ## Configuration
-- [ ] NFR-052: The config path shall resolve to `~/.config/workledger/config.yaml`.
-- [ ] NFR-053: `storage.sqlite_path` shall be present and non-empty.
+- [ ] NFR-052: Config shall honor platform locations and XDG overrides, and discover the existing legacy user path when no platform config exists.
+- [ ] NFR-053: An omitted `storage.sqlite_path` shall resolve to the platform state directory. A supplied path shall be validated.
 - [ ] NFR-054: `storage.sqlite_path` may use `~`.
 - [ ] NFR-055: `storage.sqlite_path` shall resolve to a valid absolute local path after expansion.
 - [ ] NFR-056: The resolved SQLite path shall be usable for local SQLite operations.
@@ -107,8 +107,8 @@ Placement rule:
 - [ ] NFR-059d: Preset start times shall use zero-padded local `HH:MM` values from `00:00` through `23:59`.
 - [ ] NFR-060: `local_timezone`, when present, shall be a valid timezone.
 - [ ] NFR-061: Local timestamp resolution and date selection shall fall back to the system local timezone when `local_timezone` is absent.
-- [ ] NFR-062: `default_output`, when present, shall be `table` or `json`.
-- [ ] NFR-063: The output mode precedence shall be command `--output`, then config `default_output`, then built-in fallback `table`.
+- [ ] NFR-062: `default_output`, when present, shall be `table`, `json`, or `plain`.
+- [ ] NFR-063: Output precedence shall be explicit format flags, `WORKLEDGER_OUTPUT`, effective file configuration, then table for terminal stdout and plain records for redirected stdout.
 - [ ] NFR-064: Only supported sections and keys shall be accepted in config validation.
 - [ ] NFR-065: Unsupported top-level sections shall be rejected until explicitly supported.
 - [ ] NFR-066: Unknown keys inside known config sections shall be rejected.
@@ -118,7 +118,7 @@ Placement rule:
 - [ ] NFR-070: Optional adapter sections shall fail validation on missing required auth env-reference fields.
 - [ ] NFR-071: Referenced adapter env vars may be unset during generic config validation when the adapter block is structurally valid.
 - [ ] NFR-072: Adapter env var values shall be validated when the selected adapter is used.
-- [ ] NFR-073: Adapter secrets shall be referenced by env-variable-name fields such as `token_env` and `api_key_env`.
+- [ ] NFR-073: Adapter secrets shall be referenced by portable shell variable names in fields such as `token_env` and `api_key_env`.
 - [ ] NFR-074: Inline secret values such as `token` and `api_key` shall be invalid config.
 - [ ] NFR-075: Adapter secret references shall stay local-only.
 - [ ] NFR-076: Adapter secret references shall not be rewritten by the CLI.
@@ -130,7 +130,7 @@ Placement rule:
 - [ ] NFR-082: CLI flags shall override YAML where applicable.
 - [ ] NFR-083: Hidden configuration precedence rules shall not be introduced.
 - [ ] NFR-084: Automatic config mutation shall not be introduced outside explicit setup or init flows.
-- [ ] NFR-084a: Automatic SQLite schema creation or repair shall not be introduced outside explicit `init` flows.
+- [ ] NFR-084a: An absent default ledger may be provisioned by a local write. Existing database schema creation, migration, and repair shall remain explicit through `init`.
 - [ ] NFR-085: Formatting-only YAML changes shall not invalidate a saved plan.
 - [ ] NFR-086: Secret rotation alone shall not invalidate a saved plan fingerprint.
 
@@ -256,7 +256,7 @@ Placement rule:
 - [ ] NFR-189: Overlap detection shall not be limited to rows with the same issue key.
 - [ ] NFR-190: Two worklogs shall overlap when their canonical UTC time intervals intersect.
 - [ ] NFR-191: Exact boundary touch shall not be an overlap.
-- [ ] NFR-192: Duplicate or overlap conflicts shall fail with exit code `2` unless `--force` is set.
+- [ ] NFR-192: Duplicate and overlap conflicts shall exit `5` unless an explicit bypass is selected.
 - [ ] NFR-193: Duplicate and overlap conflict failures shall return a structured conflict summary identifying the conflict reason.
 - [ ] NFR-194: Duplicate and overlap conflict failures shall return the attempted canonical record.
 - [ ] NFR-195: Duplicate and overlap conflict failures shall return conflicting local IDs.
@@ -282,13 +282,24 @@ Placement rule:
 - [ ] NFR-210: `worklogs update <id> --issue <new-key>` shall not persist delete intent for the previous issue allocation.
 - [ ] NFR-211: A later pull may re-import a remotely existing row that was previously deleted locally.
 
+## CLI Runtime
+- [ ] NFR-CLI-01: Parse, validation and runtime errors shall use the same stderr envelope in JSON mode with `code`, `exit_code`, `message`, `run`, `retryable`, and optional `details`. Total failure shall leave stdout empty. Partial results may retain completed records on stdout.
+- [ ] NFR-CLI-02: `SIGINT` and `SIGTERM` shall cancel work, allow cleanup, and use `130` and `143` respectively in both the process status and JSON diagnostics. Deadline expiry shall use `1`. A canceled or timed-out plan execution shall retain completed scopes in the result and list unfinished work in its diagnostic.
+- [ ] NFR-CLI-03: `--no-color`, `NO_COLOR`, and `TERM=dumb` shall disable color. Boolean quiet and verbose flags shall have deterministic precedence.
+- [ ] NFR-CLI-04: Effective config shall resolve explicit flags, environment, project YAML, user YAML, system YAML, and built-in defaults in descending priority. Operators shall be able to inspect provenance.
+- [ ] NFR-CLI-05: Initial config writes shall use a same-directory atomic publication and preserve an existing file.
+- [ ] NFR-CLI-06: Breaking changes to script interfaces shall be documented with their replacement. Prior nonconflicting flags and commands shall remain callable.
+- [ ] NFR-CLI-07: Recoverable command panics at the CLI boundary shall report the application version, platform, canonical command path, and issue URL. Raw arguments and panic values shall be excluded.
+- [ ] NFR-CLI-08: Plain result rows shall be headerless and line-oriented. Diagnostics, instruction text, and human-only footers shall stay off plain stdout. Plan apply and retry shall stream successful scope rows in plain mode and retain the aggregate JSON contract.
+- [ ] NFR-CLI-09: When remote and local result batches have both successful and failed targets, the CLI shall use exit `6`. Failed rows may retain a machine-readable status in the legacy JSON envelope. Diagnostic messages shall be emitted to stderr.
+
 ## Output Contracts
-- [ ] NFR-227: User-facing command output shall go to stdout.
+- [ ] NFR-227: Stdout shall contain requested results only. Logs, prompts, progress, warnings, and errors shall use stderr.
 - [ ] NFR-228: Logs and diagnostics shall go to stderr, including unrecoverable SQLite diagnostics from `workledger init`.
 - [ ] NFR-229: Table output shall go to stdout.
-- [ ] NFR-230: `--output json` shall emit valid JSON whenever it writes a result to stdout. Logs shall not appear in that stream.
+- [ ] NFR-230: JSON result output shall contain a valid document with no diagnostic text on stdout.
 - [ ] NFR-231: Success payloads for `--output json` shall be fixed per command.
-- [ ] NFR-232: Unless a command-specific contract says otherwise, a JSON success payload shall be one object with exactly documented keys.
+- [ ] NFR-232: Existing JSON success envelopes and their documented required keys shall remain stable. Incompatible machine contracts shall be versioned.
 - [ ] NFR-232a: `workledger issues pull` shall write errors to stderr, using a single structured `error` object in JSON mode, including when `--output json` follows a malformed command flag. Failed-instance diagnostics shall include a retry command with the adapter and instance. Partial success shall preserve committed results on stdout. Total failure shall report failed and skipped instances on stderr and leave stdout empty.
 - [ ] NFR-233: All timestamps in JSON shall use RFC3339.
 - [ ] NFR-234: The default active-worklog JSON record shape shall include `id`, `issue_key`, `started_at`, `started_at_utc`, `duration_seconds`, and `description`.
@@ -296,10 +307,10 @@ Placement rule:
 - [ ] NFR-235a: The trash JSON record shape shall include `id`, `storage_scope`, `source_worklog_id`, nullable `source_created_at`, nullable `source_updated_at`, nullable `source_revision`, `issue_key`, `started_at`, `started_at_utc`, `duration_seconds`, `description`, `trashed_at`, `reason_code`, `reason_detail`, and `origin`.
 - [ ] NFR-235b: Trash JSON `origin` shall include `plan_direction`, `plan_id`, `plan_item_id`, `adapter_family`, and `adapter_instance`.
 - [ ] NFR-236: `workledger version --output json` shall return an object with `version`.
-- [ ] NFR-237: `workledger init --output json` shall return either success output with `config`, `sqlite`, `config_path`, and `sqlite_path`, or unrecoverable SQLite failure output with exactly `reason`, `message`, and `sqlite_path`.
+- [ ] NFR-237: Successful init JSON shall contain `config`, `sqlite`, `config_path`, and `sqlite_path`. SQLite errors shall use the shared stderr envelope with the path in details.
 - [ ] NFR-238: `workledger init --output json` `config` shall be `created` or `reused`.
 - [ ] NFR-239: `workledger init --output json` `sqlite` shall be `created`, `reused`, or `repaired`.
-- [ ] NFR-240: `workledger init` table output shall include a config status line that distinguishes `created` from reused existing valid config, plus a Clockify status line that says whether `CLOCKIFY_API_KEY` was auto-configured during starter-config creation.
+- [ ] NFR-240: Init shall report config and SQLite creation, reuse or repair without inspecting or configuring a remote adapter.
 - [ ] NFR-241: `workledger config --output json` shall return `config_path`, `default_output`, `sqlite_path`, `local_timezone`, `minimum_duration_seconds`, `daily_minimum_quota_seconds`, `day_start`, `day_end`, `daily_lunch`, `jira_instance_count`, `unique_env_var_count`, `missing_env_var_count`, `unique_routed_prefix_count`, `reporting_target_count`, and `clockify_mapping_count` on success.
 - [ ] NFR-242: `worklogs list --output json` shall return `filters`, `items`, and `total`.
 - [ ] NFR-243: `worklogs search --output json` shall return `filters`, `items`, and `total`.
@@ -320,7 +331,7 @@ Placement rule:
 - [ ] NFR-251: `worklogs list` active table columns shall be `ID`, `ISSUE`, `WINDOW`, `DURATION`, and `DESCRIPTION`.
 - [ ] NFR-252: No deleted-only table view shall exist.
 - [ ] NFR-252a: `trash list` and `trash search` table columns shall be `ID`, `SCOPE`, `ISSUE`, `WINDOW`, `DURATION`, `DESCRIPTION`, `REASON`, and `TRASHED`.
-- [ ] NFR-253: Empty table results shall render selected table headers with zero data rows.
+- [ ] NFR-253: An empty terminal result shall describe the empty state. A plain empty collection shall emit zero bytes.
 - [ ] NFR-254: Human-facing table output shall render aligned columns rather than raw tab-delimited cells.
 - [ ] NFR-255: Human-facing list and search output shall append a blank line and a totals footer.
 - [ ] NFR-256: Active list and search footers shall use `Totals: <N> worklogs, <duration>`.
@@ -361,34 +372,34 @@ Placement rule:
 - [ ] NFR-281a: Clockify totals output shall report the implicit runtime instance name `clockify` in `instance`.
 - [ ] NFR-282: Successful bare totals `items[]` entries shall include `summary` and `days`.
 - [ ] NFR-283: Failed bare totals `items[]` entries shall include `status` and `message`.
-- [ ] NFR-283a: Bare totals table and JSON output shall report Jira Cloud HTTP failures with the HTTP status code, standard reason phrase where defined, and a bounded, single-line diagnostic when available. Diagnostics shall omit HTML error pages and oversized response bodies.
+- [ ] NFR-283a: Bare totals diagnostics shall report Jira Cloud HTTP failures with the HTTP status code, standard reason phrase where defined, and a bounded, single-line diagnostic when available. Diagnostics shall omit HTML error pages and oversized response bodies.
 - [ ] NFR-284: Totals table output shall render columns `DATE`, `LOCAL`, `REMOTE`, `DELTA`, and `STATE` for explicit single-result output.
 - [ ] NFR-285: Totals table output shall append one final `TOTAL` row with aggregate local, remote, and delta values plus overall state.
 - [ ] NFR-286: Totals table output shall append one final summary line naming the adapter, effective selected range, effective timezone, and overall state.
-- [ ] NFR-286a: User-facing local storage write failures in `--output json` mode shall return exactly `reason`, `message`, `sqlite_path`, `parent_dir`, and `operation`.
+- [ ] NFR-286a: Local SQLite write errors shall use the shared error envelope and include location and operation in details.
 
 ## Exit Codes
 - [ ] NFR-287: Exit code `0` shall mean success.
-- [ ] NFR-288: Exit code `1` shall mean unexpected failure, including unrecoverable SQLite corruption or incompatibility during `workledger init`.
+- [ ] NFR-288: Exit code `1` shall mean runtime or upstream failure, including irreparable SQLite corruption.
 - [ ] NFR-289: Exit code `2` shall mean validation or input failure.
-- [ ] NFR-290: Exit code `3` shall mean not found.
-- [ ] NFR-291: Exit code `4` shall mean auth failure.
-- [ ] NFR-292: Exit code `5` shall mean external or connectivity failure.
+- [ ] NFR-290: Exit code `3` shall mean authentication or permission failure.
+- [ ] NFR-291: Exit code `4` shall mean a requested resource was not found.
+- [ ] NFR-292: Exit code `5` shall mean a conflict or failed precondition.
 - [ ] NFR-293: Exit code `6` shall mean partial success.
-- [ ] NFR-293a: `workledger issues pull` shall return `2` for invalid flags and `6` for mixed successes and failures. On total failure it shall use the first applicable code in the order `1`, `2`, `4`, `3`, `5`, independent of instance order.
-- [ ] NFR-294: Write-path duplicate conflicts shall use exit code `2`.
-- [ ] NFR-295: Write-path overlap conflicts shall use exit code `2`.
-- [ ] NFR-297: `worklogs update <id>` shall return exit code `3` when the worklog does not exist.
-- [ ] NFR-298: `worklogs delete <id>` shall return exit code `3` when the worklog does not exist.
-- [ ] NFR-299: `worklogs shift` shall return exit code `3` when no active worklogs match the selector set.
+- [ ] NFR-293a: Issue pull shall use the shared exit mapping. Mixed success and failure shall return `6`. Total failure priority shall be runtime, usage, authentication, missing resource, then precondition.
+- [ ] NFR-294: Write-path duplicate conflicts shall exit `5`.
+- [ ] NFR-295: Write-path overlap conflicts shall exit `5`.
+- [ ] NFR-297: `worklogs update <id>` shall exit `4` when the worklog does not exist.
+- [ ] NFR-298: `worklogs delete <id>` shall exit `4` when the worklog does not exist.
+- [ ] NFR-299: `worklogs shift` shall exit `0` when no active worklogs match the valid selector.
 - [ ] NFR-300: `worklogs shift` shall return exit code `2` when validation fails.
 - [ ] NFR-301: `worklogs apply` shall return exit code `2` when payload validation fails for a non-force-bypassable reason.
-- [ ] NFR-301a: Local storage writability failures shall return exit code `1`.
+- [ ] NFR-301a: Local storage permission failures shall exit `3`.
 - [ ] NFR-302: Explicit adapter totals shall return exit code `0` for `match`.
 - [ ] NFR-303: Explicit adapter totals shall return exit code `0` for `mismatch`.
 - [ ] NFR-304: Clockify explicit totals shall return exit code `0` for `indeterminate`.
-- [ ] NFR-305: Bare totals shall return the first deterministic non-zero per-target exit code after rendering all rows.
-- [ ] NFR-306: Jira-family totals shall use exit code `3` for surfaced Jira-family `404`.
+- [ ] NFR-305: Bare totals shall exit `6` for mixed successful and failed targets. When every target fails, it shall return the first deterministic nonzero per-target exit code and leave stdout empty.
+- [ ] NFR-306: A surfaced Jira-family `404` shall exit `4`.
 - [ ] NFR-307: `plan reconcile --push` shall return exit code `6` when a saved plan contains one or more `check_failed` scopes.
 - [ ] NFR-307a: `plan reconcile --pull` shall return exit code `6` when a saved plan contains one or more `check_failed` scopes.
 - [ ] NFR-308: `plan apply` shall return exit code `6` when one execution ends with mixed per-scope success and failure results.
@@ -434,7 +445,7 @@ Placement rule:
 - [ ] NFR-334: Bare totals Jira instance rows shall be sorted by instance name ascending.
 - [ ] NFR-335: Totals days shall be ordered chronologically by local date in the effective local timezone.
 - [ ] NFR-336: Plan apply shall build a deterministic execution order by resolved target issue key, target adapter family, target adapter instance, window start, and stable saved plan item ID.
-- [ ] NFR-337: Plan execution results shall sort and render deterministically after execution finishes.
+- [ ] NFR-337: Plan execution result envelopes shall sort and render deterministically after execution finishes. Plain active-worklog listing shall stream records in query order.
 - [ ] NFR-338: Machine-readable reason codes shall be used instead of raw `error` values in user-facing result models, including `sqlite_unrecoverable` for unrecoverable SQLite corruption or incompatibility during `workledger init`.
 - [ ] NFR-338a: Ordinary command JSON failures for missing local SQLite state shall use `sqlite_store_not_ready`.
 - [ ] NFR-338b: Ordinary command JSON failures for outdated or mismatched local SQLite schema shall use `sqlite_store_schema_mismatch`.
@@ -446,7 +457,7 @@ Placement rule:
 - [ ] NFR-341: `workledger init` shall fail clearly when required private config permissions cannot be enforced.
 - [ ] NFR-342: `workledger init` shall tighten overly broad config directory permissions automatically.
 - [ ] NFR-343: `workledger init` shall tighten overly broad existing config file permissions automatically.
-- [ ] NFR-344: The SQLite parent directory shall have overly broad permissions tightened automatically.
+- [ ] NFR-344: Initialization shall create app-owned directories with private permissions. An existing custom SQLite parent shall retain its permissions.
 - [ ] NFR-345: The SQLite file shall have private file permissions suitable for local operator data.
 - [ ] NFR-346: The SQLite file shall have overly broad permissions tightened automatically.
 - [ ] NFR-347: `workledger init` shall never persist adapter secret values into YAML.
@@ -455,7 +466,7 @@ Placement rule:
 - [ ] NFR-350: `workledger setup jira-data-center` shall write env-var references only.
 - [ ] NFR-351: `workledger setup jira-data-center` shall never persist inline secret values.
 - [ ] NFR-352: `workledger setup clockify` shall never persist an API key value.
-- [ ] NFR-353: `workledger init` shall read `CLOCKIFY_API_KEY` from process env only during `init`.
+- [ ] NFR-353: Initialization shall neither read adapter credentials nor contact a tracker.
 - [ ] NFR-354: `workledger init` shall not parse repo-local `.env` files at runtime.
 - [ ] NFR-355: Missing env vars shall be local validation failures, not remote failures.
 - [ ] NFR-356: Sync features shall not add cross-user push.
@@ -606,8 +617,9 @@ Placement rule:
 - [ ] NFR-452a: Push apply trash archival shall record apply-time remote rows actually deleted during cleanup, not reconcile-time remote snapshots.
 - [ ] NFR-452b: Remote trash rows shall remain read-only audit history. Local trash rows may participate only as restoration inputs; trash shall not participate in totals, pull protection, or push planning.
 - [ ] NFR-453: Local SQL changes after planning shall not alter an existing saved plan.
-- [ ] NFR-454: Remote adapter state changes after planning shall not alter an existing saved plan scope or payload.
-- [ ] NFR-455: A saved plan shall not freeze exact remote row identities.
+- [ ] NFR-454: Remote adapter state changes after planning shall not alter a saved plan scope, payload, or reviewed deletion set.
+- [ ] NFR-455: Saved push inspection shall retain transient deletion handles and reviewed row contents. Execution shall compare actual prospective deletes to that reviewed set before any mutation in the affected scope.
+- [ ] NFR-455a: Confirmed remote deletions shall be archived even when a later row fails or execution is interrupted. A scope shall report audit persistence failures.
 - [ ] NFR-456: `content_hash` shall be computed from exactly the saved normalized row-set payload fields.
 - [ ] NFR-457: `delivery_key` shall be used for stable saved-plan execution identity.
 - [ ] NFR-458: `content_hash` shall be used for materialized saved payload identity.
@@ -736,7 +748,7 @@ Placement rule:
 - [ ] NFR-552: Interactive progress bar mode shall show failed logical units so far.
 - [ ] NFR-553: Interactive progress bar mode shall show elapsed time.
 - [ ] NFR-554: Plain progress mode shall emit one start line.
-- [ ] NFR-555: Plain progress mode shall emit periodic summary lines only when counts change materially or a time threshold is crossed.
+- [ ] NFR-555: Noninteractive progress shall emit discrete phases only. CI and disabled input shall suppress terminal redraws. JSON mode shall suppress progress so stderr can carry one error envelope.
 - [ ] NFR-556: Plain progress mode shall emit one final completion line with succeeded, failed, and uncertain counts when relevant.
 - [ ] NFR-557: Progress text shall use deterministic wording.
 - [ ] NFR-558: Progress UI shall tolerate mixed outcomes.

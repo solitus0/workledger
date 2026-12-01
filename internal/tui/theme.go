@@ -25,8 +25,9 @@ type Palette struct {
 
 // Theme provides palettes for light and dark terminal backgrounds.
 type Theme struct {
-	Light Palette
-	Dark  Palette
+	NoColor bool
+	Light   Palette
+	Dark    Palette
 }
 
 // DefaultTheme returns Ledger W violet/lavender accents and contrast-qualified

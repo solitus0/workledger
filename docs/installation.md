@@ -40,13 +40,13 @@ These display requirements apply to the optional TUI. CLI commands and agent wor
 
 `workledger tui` needs interactive stdin and stdout and a terminal of at least **100 columns × 28 rows**. A font with Unicode box-drawing characters and a terminal with true color give the clearest presentation.
 
-The TUI chooses its light or dark palette from the terminal background. `NO_COLOR=1 workledger tui` retains the same layout and non-color state indicators. Run the TUI directly in your terminal; use ordinary CLI commands with `--output json` in pipes and automation.
+The TUI chooses its light or dark palette from the terminal background. `NO_COLOR=1 workledger tui` retains the same layout and non-color state indicators. Run the TUI directly in your terminal; use ordinary CLI commands with `--json` in pipes and automation.
 
 The screenshots use the Ledger W accents and Catppuccin-derived semantic palette. See [capture details](media.md) for their font, size, fixture, and rendering conditions.
 
 ## Shell completion
 
-Completion is supported for Bash, Zsh, and Fish. PowerShell completion is unsupported. Generate scripts without initializing storage, and regenerate installed scripts after upgrades that change commands or flags.
+Completion is supported for Bash, Zsh, Fish, and PowerShell. Generate scripts without initializing storage, and regenerate installed scripts after upgrades that change commands or flags.
 
 <details>
 <summary>Zsh</summary>
@@ -89,6 +89,24 @@ workledger completion fish > ~/.config/fish/completions/workledger.fish
 
 </details>
 
+<details>
+<summary>PowerShell</summary>
+
+```powershell
+workledger completion powershell | Out-String | Invoke-Expression
+```
+
+Add the line to your PowerShell profile for future sessions.
+
+</details>
+
 ## First launch
 
-Continue with the [quick start](../README.md#quick-start). `workledger init` prepares the local config and database; `workledger status` checks readiness. Configure optional adapters using the [configuration guide](configuration.md), then complete the [initial pull](synchronization.md#first-import) before pushing.
+Continue with the [quick start](../README.md#quick-start). `workledger status` checks the local setup. The first worklog write creates the default database. Configure optional adapters using the [configuration guide](configuration.md), then complete the [initial pull](synchronization.md#first-import) before pushing.
+
+
+## Uninstall
+
+For Homebrew, run `brew uninstall workledger`. For an archive or source installation, remove the executable you put on `PATH`. Remove any completion script or shell profile entry you installed above.
+
+Use `workledger config --origin` before uninstalling to locate your files. Keep the SQLite ledger if you want to retain worklogs, saved plans, or trash history. Remove the config directory and the ledger and its sidecars only if you intend to erase their contents. For a custom ledger path, leave the rest of its parent directory intact.

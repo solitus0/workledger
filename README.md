@@ -5,7 +5,7 @@
   </picture>
   <h1>Workledger</h1>
   <p>An agent-friendly CLI for local worklogs,<br>daily planning, and reviewed sync with Jira and Clockify.</p>
-  <p>Structured JSON · Dry runs · Local storage · Optional TUI</p>
+  <p>Structured JSON · Previews · Local storage · Optional TUI</p>
   <p>
     <a href="#quick-start">Quick start</a> ·
     <a href="docs/agents.md">Agent workflows</a> ·
@@ -36,23 +36,15 @@ brew install solitus0/tap/workledger
 
 [Other installation options](docs/installation.md).
 
-Initialize your local ledger:
-
-```sh
-workledger init
-```
-
-Before your first entry, open `~/.config/workledger/config.yaml` and set `local_timezone` to your IANA timezone. Review the [workday and lunch settings](docs/configuration.md#set-your-workday); the starter configuration uses `Europe/Vilnius` and an 08:00–17:00 workday.
-
-Then check readiness, log an activity, and inspect today's entries:
+Run a local status check, then log an activity and inspect today’s entries:
 
 ```sh
 workledger status
-workledger worklogs add --fit --today --duration 45m --description "Review the activity feed"
-workledger worklogs list --today
+workledger worklogs fit --duration 45m --description "Review the activity feed"
+workledger worklogs list
 ```
 
-`--fit` puts the activity into one free slot in your configured workday. Your new 45-minute unassigned entry should appear in the list and contribute to the logged-time total.
+The first save creates the default ledger. Workledger uses the system timezone and places the activity in the first free slot in the default workday. You can [change those settings](docs/configuration.md#set-your-workday) later.
 
 No remote account is required. Issue keys are optional, so you can capture work now and assign an issue later. Configuration and canonical worklogs stay on your machine in YAML and SQLite.
 
@@ -66,22 +58,22 @@ After working with an agent, use the [worklogs-creator skill](docs/agents.md#log
 $worklogs-creator Log 1h from this chat.
 ```
 
-You choose the duration. The agent writes a description from the work performed and plans local placement around existing worklogs and lunch, today by default. An explicit booking request saves the records after a successful dry run.
+You choose the duration. The agent writes a description from the work performed and plans local placement around existing worklogs and lunch, today by default. An explicit booking request saves the records after a successful preview.
 
 The creator also accepts notes or an editable list from [Worklogs Scavenger](docs/agents.md#backfill-from-codex-chats).
 
 Agents can also use the CLI directly to read planning context as JSON and preview an entry before writing:
 
 ```sh
-workledger worklogs context --today --output json
-workledger worklogs add --fit --today --duration 30m --description "Review retry behavior" --dry --output json
+workledger worklogs context --today --json
+workledger worklogs fit --duration 30m --description "Review retry behavior" --preview --json
 ```
 
 JSON output stays on stdout; diagnostics and progress use stderr. Batch payloads accept files or stdin, and exit codes distinguish validation failures, partial results, and other outcomes. [Agent workflows](docs/agents.md) covers direct CLI use and optional skills for onboarding and logging coding sessions. The [CLI reference](docs/cli.md) owns payloads, output, and exit codes.
 
 ## Work from a local ledger
 
-- **Agent-friendly commands.** Inspect structured context, preview writes with dry runs, and apply JSON batches. Saved reconciliation plans separate inspection from remote changes.
+- **Agent-friendly commands.** Inspect structured context, preview writes, and apply JSON batches. Saved reconciliation plans separate inspection from remote changes.
 - **One local ledger.** Inspect your work, corrections, and totals independently of any remote tracker. Local deletion moves entries to recoverable trash.
 - **Plan around the work already there.** Inspect gaps and quota, then place work into free slots with `--fit` or `--fill`.
 - **Keep issues in context.** Group issues into local epics, inspect worklog history, and compare logged effort with optional estimates. Refresh Jira titles and estimates when needed.

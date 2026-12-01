@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1424,14 +1425,14 @@ func TestSavedPlanExecutionRejectsFingerprintMismatchAndUnavailableScopes(t *tes
 	}
 	seedDeliveryAttempt(t, store, plan.ID, plan.Items[0].ID, "succeeded", "done", "2026-05-02T10:00:00Z")
 
-	if _, err := service.RetryPlan(context.Background(), testClockifyConfig(false), plan.ID, "failed"); err == nil || err.Error() != "saved plan config fingerprint does not match current config; run 'workledger plan reconcile' to generate a new plan" {
+	if _, err := service.RetryPlan(context.Background(), testClockifyConfig(false), plan.ID, "failed"); !errors.Is(err, ErrPrecondition) || !strings.Contains(err.Error(), "saved plan config fingerprint does not match current config; prepare a new plan") {
 		t.Fatalf("expected fingerprint mismatch, got %v", err)
 	}
 
-	if _, err := service.RetryPlan(context.Background(), testClockifyConfig(true), plan.ID, "failed"); err == nil || err.Error() != "saved plan has no failed ready scopes" {
+	if _, err := service.RetryPlan(context.Background(), testClockifyConfig(true), plan.ID, "failed"); !errors.Is(err, ErrPrecondition) || !strings.Contains(err.Error(), "saved plan has no failed ready scopes") {
 		t.Fatalf("expected no-eligible-scope validation, got %v", err)
 	}
-	if _, err := service.ApplyPlan(context.Background(), testClockifyConfig(true), plan.ID); err == nil || err.Error() != "saved plan has no unapplied ready scopes" {
+	if _, err := service.ApplyPlan(context.Background(), testClockifyConfig(true), plan.ID); !errors.Is(err, ErrPrecondition) || !strings.Contains(err.Error(), "saved plan has no unapplied ready scopes") {
 		t.Fatalf("expected no-unapplied-scope validation, got %v", err)
 	}
 }
@@ -4289,5 +4290,115 @@ func assertPlanItem(t *testing.T, item PlanItem, wantStatus, wantAction string) 
 	t.Helper()
 	if item.PlanStatus != wantStatus || item.PlannedAction != wantAction {
 		t.Fatalf("unexpected plan item for %s: status=%s action=%s", item.IssueKey, item.PlanStatus, item.PlannedAction)
+	}
+}
+
+func TestPushRejectsRemoteDeletesOutsideTheSavedReview(t *testing.T) {
+	for _, change := range []struct {
+		name   string
+		mutate func(clockify.TimeEntry) []clockify.TimeEntry
+	}{
+		{"new entry", func(row clockify.TimeEntry) []clockify.TimeEntry {
+			extra := row
+			extra.ID = "extra"
+			return []clockify.TimeEntry{row, extra}
+		}},
+		{"replaced ID", func(row clockify.TimeEntry) []clockify.TimeEntry {
+			row.ID = "other"
+			return []clockify.TimeEntry{row}
+		}},
+		{"changed description", func(row clockify.TimeEntry) []clockify.TimeEntry {
+			row.Description = "remote edit"
+			return []clockify.TimeEntry{row}
+		}},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			store := newTestStore(t)
+			defer store.Close()
+			seedWorklogRow(t, store, "row-1", "AAPP-1", "2026-05-01T10:00:00Z", 3600, "Desired")
+			reviewed := clockify.TimeEntry{ID: "entry", ProjectID: "proj-app", Description: "Before", TagIDs: []string{"tag-a"},
+				TimeInterval: clockify.TimeInterval{Start: "2026-05-01T10:00:00Z", End: "2026-05-01T10:30:00Z"}}
+			client := &fakeClockifyClient{
+				projects: []clockify.Project{{ID: "proj-app", Name: "App"}},
+				tagsByID: map[string]clockify.Tag{"tag-a": {ID: "tag-a", Name: "AAPP-1"}},
+				entries:  []clockify.TimeEntry{reviewed},
+			}
+			service := NewService(store)
+			service.newClockifyClient = func(config.ClockifyConfig) clockifyClient { return client }
+			cfg := testClockifyConfig(true)
+			plan, err := service.CreateClockifyPushPlan(t.Context(), cfg, mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := plan.Items[0].InspectionSummary.DeleteRows
+			if len(rows) != 1 || rows[0].SourceRowID != reviewed.ID || rows[0].Description != reviewed.Description {
+				t.Fatalf("plan did not retain the reviewed deletion: %#v", rows)
+			}
+			client.entries = change.mutate(reviewed)
+			want := append([]clockify.TimeEntry(nil), client.entries...)
+			result, err := service.ApplyPlan(t.Context(), cfg, plan.ID)
+			if err != nil || result.FailedCount != 1 || result.AppliedCount != 0 || !reflect.DeepEqual(client.entries, want) {
+				t.Fatalf("unreviewed mutation, result=%+v err=%v entries=%+v", result, err, client.entries)
+			}
+		})
+	}
+}
+
+func TestClockifyCreateScopeConvergesOrRefusesRemoteDrift(t *testing.T) {
+	for _, tt := range []struct {
+		name, remoteDescription string
+		wantWrites              int64
+		wantFailed              bool
+	}{
+		{"already delivered", "Reviewed", 0, false},
+		{"unrelated work", "Remote edit", 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newTestStore(t)
+			defer store.Close()
+			seedWorklogRow(t, store, "source", "AAPP-1", "2026-05-01T10:00:00Z", 3600, "Reviewed")
+			client := &snapshotClockifyClient{fakeClockifyClient: fakeClockifyClient{
+				projects: []clockify.Project{{ID: "project", Name: "App"}},
+				tagsByID: map[string]clockify.Tag{"tag": {ID: "tag", Name: "AAPP-1"}},
+			}}
+			service := NewService(store)
+			service.newClockifyClient = func(config.ClockifyConfig) clockifyClient { return client }
+			cfg := testClockifyConfig(true)
+			plan, err := service.CreateClockifyPushPlan(t.Context(), cfg, mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"), false)
+			if err != nil || len(plan.Items) != 1 || plan.Items[0].PlannedAction != "create" {
+				t.Fatalf("create plan: %+v %v", plan, err)
+			}
+			client.entries = []clockify.TimeEntry{{ID: "remote", ProjectID: "project", Description: tt.remoteDescription, TagIDs: []string{"tag"},
+				TimeInterval: clockify.TimeInterval{Start: "2026-05-01T10:00:00Z", End: "2026-05-01T11:00:00Z"}}}
+			result, err := service.ApplyPlan(t.Context(), cfg, plan.ID)
+			if err != nil || (result.FailedCount > 0) != tt.wantFailed || client.writes.Load() != tt.wantWrites {
+				t.Fatalf("result=%+v err=%v writes=%d", result, err, client.writes.Load())
+			}
+		})
+	}
+}
+
+func TestConfirmedRemoteDeleteIsArchivedWhenFollowingDeleteFails(t *testing.T) {
+	store := newTestStore(t)
+	defer store.Close()
+	service := NewService(store)
+	when := mustTime("2026-05-01T10:00:00Z")
+	item := PlanItem{ID: "item", PlanID: "plan", TargetIssue: "AAPP-1",
+		PlanDirection: "push", TargetAdapterFamily: "clockify", TargetAdapterInstance: "clockify"}
+	rows := []scopedRemoteRow[string]{
+		{raw: "first", row: model.Row{IssueKey: "AAPP-1", SourceRowID: "first", StartedAtUTC: when, DurationSeconds: 1800, Description: "Deleted"}},
+		{raw: "second", row: model.Row{IssueKey: "AAPP-1", SourceRowID: "second", StartedAtUTC: when.Add(time.Hour), DurationSeconds: 1800, Description: "Failed"}},
+	}
+	failure := errors.New("delete failed")
+	var result pushApplyResult
+	err := deleteReviewedRows(t.Context(), service, item, rows, &result, func(id string) error {
+		if id == "second" {
+			return failure
+		}
+		return nil
+	})
+	archived := listTrashRecords(t, store)
+	if !errors.Is(err, failure) || result.trashArchivedCount != 1 || len(archived) != 1 || archived[0].Description != "Deleted" {
+		t.Fatalf("lost confirmed deletion: result=%+v err=%v trash=%+v", result, err, archived)
 	}
 }

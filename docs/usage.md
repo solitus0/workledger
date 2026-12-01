@@ -16,15 +16,15 @@ workledger worklogs context --today
 
 `--started` uses the configured local timezone. `--started-utc` accepts an explicit RFC3339 UTC timestamp. Starts and durations normalize to minute boundaries, and entries must satisfy the configured minimum duration. Descriptions identify the work performed.
 
-Add `--dry` to preview an add before writing. Use `worklogs update --help` or the TUI editor to change an entry; duplicate and overlap checks still apply.
+Add `--preview` to preview an add before writing. Use `worklogs update --help` or the TUI editor to change an entry; duplicate and overlap checks still apply.
 
 ## Place work into free time
 
-Use `--fit` for one continuous entry in the earliest free slot, or `--fill` to split the supplied duration across available slots:
+Use `worklogs fit` for one continuous entry in the earliest free slot, or `worklogs fill` to split the supplied duration across available slots:
 
 ```sh
-workledger worklogs add --issue PROJ-123 --fit --today --duration 90m --description "Review delivery receipts"
-workledger worklogs add --issue PROJ-123 --fill --today --duration 3h --description "Implement retry handling"
+workledger worklogs fit --issue PROJ-123 --today --duration 90m --description "Review delivery receipts"
+workledger worklogs fill --issue PROJ-123 --today --duration 3h --description "Implement retry handling"
 ```
 
 Placement respects existing bookings and configured lunch. Automatic placement starts entries before the workday end by default; an entry that starts before that boundary may finish afterward. `--overtime` explicitly allows a start at or after the configured end. Use it only when that is intended.
@@ -38,9 +38,9 @@ In Worklogs Day view, press `M` to preview moving the selected entry. Up/down se
 Capture an unassigned activity now and choose an issue later:
 
 ```sh
-workledger worklogs add --fill --today --duration 1h --description "Investigate payment retry"
+workledger worklogs fill --today --duration 1h --description "Investigate payment retry"
 workledger worklogs list --unassigned
-workledger worklogs assign <id> <id> --issue PROJ-123 --dry
+workledger worklogs assign <id> <id> --issue PROJ-123 --preview
 workledger worklogs assign <id> <id> --issue PROJ-123
 workledger worklogs update <id> --issue ""
 ```
@@ -56,13 +56,13 @@ A pull remains issue-scoped and can import a keyed entry overlapping unassigned 
 Saving a keyed worklog creates its local issue identity. Add optional metadata independently of remote Jira issues:
 
 ```sh
-workledger issues set --issue PROJ-123 --title "Reliable event delivery" --max-estimate 16h --epic "Platform reliability"
+workledger issues set PROJ-123 --title "Reliable event delivery" --max-estimate 16h --epic "Platform reliability"
 workledger issues list --epic "Platform reliability"
 workledger issues epics --issue-prefix PROJ
 workledger worklogs list --epic "Platform reliability"
 ```
 
-Each local issue belongs to at most one named epic. Grouping does not change Jira hierarchy. Epic names match exactly after trimming, including case. An epic or unassigned filter can list worklogs across all dates; ordinary worklog lists require a date selector.
+Each local issue belongs to at most one named epic. Grouping does not change Jira hierarchy. Epic names match exactly after trimming, including case. An epic or unassigned filter can list worklogs across all dates; ordinary worklog lists default to today.
 
 Budgets use all active local worklogs across all dates. Date filters choose issues without reducing their lifetime effort totals. Remaining time sums each estimated issue’s unused budget, clamped at zero; overruns are separate. Missing estimates remain unknown, and partial totals report estimate coverage. These values describe logged effort, not completion.
 
@@ -71,7 +71,7 @@ Manual titles and estimates override cached Jira metadata. `--clear-title` and `
 Apply a JSON array of issue patches with `issues apply`. Only `issue_key` is required; omitted fields remain unchanged and `null` clears an optional field. The batch validates before atomic persistence:
 
 ```sh
-workledger issues apply --file docs/examples/issues.json --dry --output json
+workledger issues apply --file docs/examples/issues.json --preview --json
 workledger issues apply --file docs/examples/issues.json
 ```
 
@@ -83,7 +83,7 @@ Those paths assume a repository checkout. The [example issue catalog](examples/i
 
 ```sh
 workledger issues pull
-workledger issues pull --adapter jira-cloud --instance product --output json
+workledger issues pull --adapter jira-cloud --instance product --json
 workledger issues pull --output plain
 ```
 
@@ -99,7 +99,7 @@ JSON results on stdout have three keys.
 
 Failures go to stderr. JSON mode wraps the diagnostic in `error` with `code`, `exit_code`, and `message`, plus `run` or `details` where applicable. Per-instance entries in `details` include `adapter`, `instance`, `status`, `code`, and `message`. Failed instances also include a retry command in `run`.
 
-When one instance fails and another succeeds, the command returns exit `6` and stdout reports the committed changes. On total failure, stderr reports failed and skipped instances and stdout is empty. Exit codes use the same precedence across instances, starting with unexpected (`1`), then validation (`2`), authentication (`4`), missing resource (`3`), and external (`5`).
+When one instance fails and another succeeds, the command returns exit `6` and stdout reports the committed changes. On total failure, stderr reports failed and skipped instances and stdout is empty. Exit codes use the same precedence across instances, starting with unexpected (`1`), then validation (`2`), authentication (`3`), missing resource (`4`), and precondition failure (`5`).
 
 ### Browse issues in the TUI
 
@@ -112,18 +112,18 @@ Use `Shift+R` to pull Jira titles and original estimates for marked issues, or t
 ```sh
 workledger presets add daily-sync --issue PROJ-123 --start 10:30 --duration 15m --description "Daily engineering sync"
 workledger presets apply daily-sync --date tomorrow
-workledger presets apply daily-sync --date mon --start 11:00 --dry
+workledger presets apply daily-sync --date mon --start 11:00 --preview
 ```
 
-A preset is a reusable draft, not a scheduler. Applying it creates an ordinary worklog for an explicit local day. One-off overrides do not modify the saved preset. Presets can also be unassigned. Manage them with `presets list`, `show`, `update`, and `delete`; in Worklogs, uppercase `A` opens the preset picker. Deleting a preset permanently removes the template; existing worklogs are unaffected.
+A preset is a reusable draft, not a scheduler. Applying it creates an ordinary worklog for today by default. Use `--date` to choose another local day. One-off overrides do not modify the saved preset. Presets can also be unassigned. Manage them with `presets list`, `show`, `update`, and `delete`; in Worklogs, uppercase `A` opens the preset picker. `presets delete` permanently removes the template after terminal confirmation or `--yes`. Existing worklogs are unaffected.
 
 ## Recover deleted work
 
-Local deletion moves worklogs to trash. Review the match before a recent-entry batch delete:
+Local deletion moves worklogs to trash. Use `worklogs delete ID --preview` to inspect one row, or preview a filtered batch:
 
 ```sh
-workledger worklogs delete --created-within 15m --dry
-workledger worklogs delete --created-within 15m --yes
+workledger worklogs delete --created-within 15m --preview
+workledger worklogs delete --created-within 15m
 ```
 
 `--created-within` selects when rows entered the local ledger, not when the work happened. A recent pull can therefore match. Open Trash (`6`) to inspect archived records and restore eligible local worklogs. Restoration is conflict-checked. Remote trash records are audit evidence and cannot be restored locally through that action.
@@ -131,14 +131,14 @@ workledger worklogs delete --created-within 15m --yes
 Permanent removal is CLI-only and irreversible within Workledger:
 
 ```sh
-workledger trash delete <trash-id> --dry
+workledger trash delete <trash-id> --preview
 workledger trash delete <trash-id> --yes
-workledger trash delete --scope local --trashed-within 15m --dry
-workledger trash clear --dry
-workledger trash clear --yes
+workledger trash delete --scope local --trashed-within 15m --preview
+workledger trash clear --preview
+workledger trash clear --confirm all-trash
 ```
 
-Trash date selectors refer to the original worklog start; `--trashed-within` refers to archival time. `trash clear` removes both recoverable local trash and remote audit evidence. These operations do not modify active worklogs, saved plans, or remote services. SQLite deletion is not forensic erasure; WAL files, snapshots, and backups may retain data.
+Trash date selectors refer to the original worklog start. `trash list` defaults to today, `trash search` searches all dates by default, and `--trashed-within` refers to archival time. `trash clear` removes both recoverable local trash and remote audit evidence. These operations do not modify active worklogs, saved plans, or remote services. SQLite deletion is not forensic erasure; WAL files, snapshots, and backups may retain data.
 
 ## Review activity
 

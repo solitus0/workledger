@@ -73,14 +73,14 @@ func (s *Service) validatePushSources(ctx context.Context, items []PlanItem) err
 	for _, item := range items {
 		snapshot := item.InspectionSummary.SourceSnapshot
 		if snapshot == nil {
-			return fmt.Errorf("saved push plan lacks a source snapshot; run 'workledger plan reconcile' to generate a new plan")
+			return fmt.Errorf("%w: saved push plan lacks a source snapshot. Run workledger plan push again", ErrPrecondition)
 		}
 		rows, err := s.listActiveWindowContext(ctx, item.WindowFromUTC, item.WindowToUTC)
 		if err != nil {
 			return err
 		}
 		if !slices.Equal(snapshot.Rows, snapshot.selectRows(rows)) {
-			return fmt.Errorf("local worklogs changed for %s; run 'workledger plan reconcile' to generate a new plan", planItemScopeLabel(item))
+			return fmt.Errorf("%w: local worklogs changed for %s. Run workledger plan push again", ErrPrecondition, planItemScopeLabel(item))
 		}
 	}
 	return nil

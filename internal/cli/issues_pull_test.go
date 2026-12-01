@@ -278,7 +278,7 @@ func TestIssuesPullReportsPartialSuccessAndDiscardsIncompleteBatch(t *testing.T)
 	if result.code != 6 || result.stdout != "" || !strings.Contains(result.stderr, "--adapter jira-cloud --instance 'product'") {
 		t.Fatalf("plain partial success without a change: %+v", result)
 	}
-	if result = runCLI(t, "issues", "pull", "--instance", "product", "--output", "json"); result.code != 5 || result.stdout != "" || pullDiagnostic(t, result)["code"] != "remote_error" {
+	if result = runCLI(t, "issues", "pull", "--instance", "product", "--output", "json"); result.code != 1 || result.stdout != "" || pullDiagnostic(t, result)["code"] != "remote_error" {
 		t.Fatalf("total failure: %+v", result)
 	}
 	result = runCLI(t, "issues", "list", "--output", "json")
@@ -289,11 +289,11 @@ func TestIssuesPullReportsPartialSuccessAndDiscardsIncompleteBatch(t *testing.T)
 		cloudStatus.Store(statuses[0])
 		dataStatus.Store(statuses[1])
 		result := runCLI(t, "issues", "pull", "--output", "json")
-		if result.code != 4 || result.stdout != "" {
+		if result.code != 1 || result.stdout != "" {
 			t.Fatalf("failure precedence for %v: %+v", statuses, result)
 		}
 		diagnostic := pullDiagnostic(t, result)
-		if diagnostic["code"] != "auth_error" || len(diagnostic["details"].([]any)) != 2 {
+		if diagnostic["code"] != "remote_error" || len(diagnostic["details"].([]any)) != 2 {
 			t.Fatalf("all-failed diagnostics for %v: %s", statuses, result.stderr)
 		}
 	}
@@ -301,7 +301,7 @@ func TestIssuesPullReportsPartialSuccessAndDiscardsIncompleteBatch(t *testing.T)
 		map[string]string{"product": cloud.URL}, map[string]string{"internal": data.URL},
 		map[string]string{"product": cloudIssuePullRouting}, nil)
 	result = runCLI(t, "issues", "pull", "--output", "json")
-	if result.code != 4 || result.stdout != "" {
+	if result.code != 3 || result.stdout != "" {
 		t.Fatalf("total failure with an unrouted source: %+v", result)
 	}
 	details := pullDiagnostic(t, result)["details"].([]any)
@@ -314,7 +314,7 @@ func TestIssuesPullReportsPartialSuccessAndDiscardsIncompleteBatch(t *testing.T)
 		t.Fatalf("skipped diagnostic: %s", result.stderr)
 	}
 	result = runCLI(t, "issues", "pull", "--output", "table")
-	if result.code != 4 || result.stdout != "" || !strings.Contains(result.stderr, "jira-data-center/internal skipped: no Jira ownership routes configured") {
+	if result.code != 3 || result.stdout != "" || !strings.Contains(result.stderr, "jira-data-center/internal skipped: no Jira ownership routes configured") {
 		t.Fatalf("table total failure with a skipped source: %+v", result)
 	}
 }
@@ -379,7 +379,7 @@ func TestIssuesPullUsageDiagnostics(t *testing.T) {
 		{[]string{"--output", "json", "--instance"}, "flag needs an argument"},
 		{[]string{"--instance", "--output", "json"}, "unknown command"},
 		{[]string{"--output", "json", "extra"}, "unknown command"},
-		{[]string{"--output", "json"}, "config file does not exist"},
+		{[]string{"--output", "json"}, "no Jira instances configured"},
 	} {
 		result := runCLI(t, append([]string{"issues", "pull"}, test.args...)...)
 		if result.code != 2 || result.stdout != "" {

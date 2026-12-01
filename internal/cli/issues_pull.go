@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/solitus0/workledger/internal/config"
 	"github.com/solitus0/workledger/internal/issues"
 	"github.com/solitus0/workledger/internal/worklogs"
 	"github.com/spf13/cobra"
@@ -21,32 +20,15 @@ func (a *app) newIssuesPullCommand() *cobra.Command {
 		Example: "  workledger issues pull\n" +
 			"  workledger issues pull --adapter jira-cloud --instance product --output json\n" +
 			"  workledger issues pull --output plain",
-		Args: func(cmd *cobra.Command, args []string) error {
-			if err := cobra.NoArgs(cmd, args); err != nil {
-				requested, _ := cmd.Flags().GetString("output")
-				if !cmd.Flags().Changed("output") {
-					requested = diagnosticOutputFlag(a.args)
-				}
-				return a.invalidAssignedPull(assignedPullOutputMode(requested), err.Error())
-			}
-			return nil
-		},
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			requested, _ := cmd.Flags().GetString("output")
-			mode := assignedPullOutputMode(requested)
-			switch requested {
-			case "", "table", "json", "plain":
-			default:
-				return a.invalidAssignedPull(mode, "output must be table, json, or plain")
-			}
+			mode := a.outputMode(cmd)
 			if cmd.Flags().Changed("adapter") && strings.TrimSpace(adapter) == "" {
 				return a.invalidAssignedPull(mode, "--adapter requires a Jira adapter name")
 			}
 			if cmd.Flags().Changed("instance") && strings.TrimSpace(instance) == "" {
 				return a.invalidAssignedPull(mode, "--instance requires a configured Jira instance name")
 			}
-			a.diagnosticsOnStderr = true
-			defer func() { a.diagnosticsOnStderr = false }()
 			cfg, local, cleanup, err := a.loadService(mode, true, "issues pull")
 			if err != nil {
 				return err
@@ -56,23 +38,12 @@ func (a *app) newIssuesPullCommand() *cobra.Command {
 			if errors.Is(pullErr, issues.ErrValidation) {
 				return a.invalidAssignedPull(mode, pullErr.Error())
 			}
-			return a.renderAssignedPull(mode, result, pullErr != nil)
+			return a.renderAssignedPull(mode, result, pullErr)
 		},
 	}
 	cmd.Flags().StringVar(&adapter, "adapter", "", "Limit to jira-cloud or jira-data-center")
 	cmd.Flags().StringVar(&instance, "instance", "", "Limit to one configured Jira instance")
-	cmd.Flags().String("output", "", "Output mode: table, json, or plain (one changed issue key per line)")
-	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
-		return a.invalidAssignedPull(assignedPullOutputMode(diagnosticOutputFlag(a.args)), err.Error())
-	})
 	return cmd
-}
-
-func assignedPullOutputMode(requested string) string {
-	if requested == "plain" {
-		return requested
-	}
-	return config.DetectOutputMode(requested)
 }
 
 func (a *app) invalidAssignedPull(mode, message string) error {
@@ -99,7 +70,7 @@ type assignedPullTargetDiagnostic struct {
 	Run      string `json:"run,omitempty"`
 }
 
-func (a *app) renderAssignedPull(mode string, result issues.AssignedPullResult, interrupted bool) error {
+func (a *app) renderAssignedPull(mode string, result issues.AssignedPullResult, pullErr error) error {
 	targets := make([]assignedPullTargetRecord, 0, len(result.Targets))
 	var failures []assignedPullTargetDiagnostic
 	failureCodes := make(map[int]string)
@@ -126,8 +97,12 @@ func (a *app) renderAssignedPull(mode string, result issues.AssignedPullResult, 
 	}
 	var diagnostic commandDiagnostic
 	switch {
-	case interrupted:
-		diagnostic = commandDiagnostic{Code: "interrupted", ExitCode: 130, Message: "Jira issue pull interrupted"}
+	case pullErr != nil:
+		if classified, ok := a.contextDiagnostic(pullErr); ok {
+			diagnostic = classified
+		} else {
+			diagnostic = commandDiagnostic{Code: "remote_error", ExitCode: 1, Message: pullErr.Error()}
+		}
 	case len(failures) != 0:
 		diagnostic.Message = "Jira issue pull failed"
 		if completed {
@@ -135,7 +110,7 @@ func (a *app) renderAssignedPull(mode string, result issues.AssignedPullResult, 
 			diagnostic.Message = "Jira issue pull completed with failures"
 		} else {
 			// Report local and configuration errors before auth, missing resources, or upstream errors.
-			for _, code := range []int{1, 2, 4, 3, 5} {
+			for _, code := range []int{1, 2, 3, 4, 5} {
 				if reason, ok := failureCodes[code]; ok {
 					diagnostic.Code, diagnostic.ExitCode = reason, code
 					break
@@ -235,6 +210,6 @@ func assignedPullError(err error) (int, string, string) {
 	case "not_found":
 		return code, reason, remote.Adapter + " resource not found"
 	default:
-		return 5, "remote_error", err.Error()
+		return 1, "remote_error", err.Error()
 	}
 }

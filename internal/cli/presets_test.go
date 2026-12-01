@@ -44,14 +44,14 @@ func TestPresetCLIWorkflowAndCompletion(t *testing.T) {
 	if updated.code != 0 || !strings.Contains(updated.stdout, `"name": "team-standup"`) || !strings.Contains(updated.stdout, `"duration_seconds": 1800`) {
 		t.Fatalf("update failed: %+v", updated)
 	}
-	if old := runCLI(t, "presets", "show", "daily-standup"); old.code != 3 {
+	if old := runCLI(t, "presets", "show", "daily-standup"); old.code != 4 {
 		t.Fatalf("old name code=%d", old.code)
 	}
 	listed := runCLI(t, "presets", "list", "--output", "json")
 	if listed.code != 0 || !strings.Contains(listed.stdout, "team-standup") {
 		t.Fatalf("list failed: %+v", listed)
 	}
-	deleted := runCLI(t, "presets", "delete", "team-standup", "--output", "json")
+	deleted := runCLI(t, "presets", "delete", "team-standup", "--yes", "--output", "json")
 	if deleted.code != 0 || !strings.Contains(deleted.stdout, "team-standup") {
 		t.Fatalf("delete failed: %+v", deleted)
 	}

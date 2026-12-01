@@ -11,6 +11,7 @@ type PlanOptions struct {
 
 type ApplyOptions struct {
 	Reporter progress.Reporter
+	OnScope  func(ApplyScopeResult) error
 }
 
 func resolvePlanOptions(options []PlanOptions) PlanOptions {

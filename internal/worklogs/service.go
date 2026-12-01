@@ -184,6 +184,7 @@ type AddInput struct {
 	Metadata          Metadata
 	Force             bool
 	ExpectedPlacement []PlacementExpectation
+	IfMatch           string
 }
 
 type PlacementExpectation struct {
@@ -192,8 +193,9 @@ type PlacementExpectation struct {
 }
 
 type AddResult struct {
-	DryRun  bool
-	Records []LocalWorklog
+	DryRun      bool
+	Records     []LocalWorklog
+	ReviewToken string
 }
 
 type PatchInput struct {
@@ -275,17 +277,27 @@ func NewService(store *sqlitestore.Store) *Service {
 }
 
 func (s *Service) List(ctx context.Context, cfg config.EffectiveConfig, filters ListFilters) ([]LocalWorklog, EffectiveFilters, error) {
-	if !hasListTimeSelector(filters) && filters.Epic == nil && !filters.Unassigned && filters.Metadata == nil {
-		return nil, EffectiveFilters{}, ValidationError{Issues: []ValidationIssue{{Field: "date", Message: "worklogs list requires at least one time selector, --epic, or --unassigned"}}}
-	}
+	items := make([]LocalWorklog, 0)
+	effective, err := s.WalkList(ctx, cfg, filters, func(_ EffectiveFilters, item LocalWorklog) error {
+		items = append(items, item)
+		return nil
+	})
+	return items, effective, err
+}
 
+// WalkList visits active records in the same order as List without buffering them.
+func (s *Service) WalkList(ctx context.Context, cfg config.EffectiveConfig, filters ListFilters, visit func(EffectiveFilters, LocalWorklog) error) (EffectiveFilters, error) {
+	if !hasListTimeSelector(filters) && filters.Epic == nil && !filters.Unassigned && filters.Metadata == nil {
+		return EffectiveFilters{}, ValidationError{Issues: []ValidationIssue{{Field: "date", Message: "worklogs list requires at least one time selector, --epic, or --unassigned"}}}
+	}
 	effective, err := normalizeListFiltersAt(cfg, filters, false, s.now)
 	if err != nil {
-		return nil, EffectiveFilters{}, err
+		return EffectiveFilters{}, err
 	}
-
-	items, err := s.listActive(ctx, effective)
-	return items, effective, err
+	err = walkActive(ctx, effective, s.store.DB(), func(item LocalWorklog) error {
+		return visit(effective, item)
+	})
+	return effective, err
 }
 
 func (s *Service) Search(ctx context.Context, cfg config.EffectiveConfig, input SearchInput) ([]LocalWorklog, EffectiveFilters, string, error) {
@@ -358,6 +370,9 @@ func (s *Service) AddInImmediateTransaction(ctx context.Context, cfg config.Effe
 	if err != nil {
 		return AddResult{}, err
 	}
+	if input.IfMatch != "" && input.IfMatch != result.ReviewToken {
+		return AddResult{}, fmt.Errorf("%w: placement changed; run with --preview again", ErrConflict)
+	}
 	if len(input.ExpectedPlacement) > 0 && !placementMatches(result.Records, input.ExpectedPlacement) {
 		return AddResult{}, ErrPlacementChanged
 	}
@@ -422,7 +437,11 @@ func (s *Service) prepareAddWithQueryer(ctx context.Context, cfg config.Effectiv
 	for i := range candidates {
 		candidates[i].Metadata = input.Metadata
 	}
-	return AddResult{Records: candidates}, nil
+	result := AddResult{Records: candidates}
+	if input.Fit || input.Fill {
+		result.ReviewToken = reviewToken(candidates, 0)
+	}
+	return result, nil
 }
 
 func (s *Service) prepareAddCandidates(ctx context.Context, cfg config.EffectiveConfig, input AddInput, queryer sqlQueryer) ([]LocalWorklog, error) {
@@ -1079,6 +1098,15 @@ func (s *Service) listActive(ctx context.Context, filters EffectiveFilters) ([]L
 }
 
 func (s *Service) listActiveWithQueryer(ctx context.Context, filters EffectiveFilters, queryer sqlQueryer) ([]LocalWorklog, error) {
+	items := make([]LocalWorklog, 0)
+	err := walkActive(ctx, filters, queryer, func(item LocalWorklog) error {
+		items = append(items, item)
+		return nil
+	})
+	return items, err
+}
+
+func walkActive(ctx context.Context, filters EffectiveFilters, queryer sqlQueryer, visit func(LocalWorklog) error) error {
 	query := `SELECT ` + activeWorklogColumns + ` FROM worklogs`
 	args := make([]any, 0)
 	where := buildWhereClause(filters, false, &args)
@@ -1093,22 +1121,23 @@ func (s *Service) listActiveWithQueryer(ctx context.Context, filters EffectiveFi
 
 	rows, err := queryer.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 
-	items := make([]LocalWorklog, 0)
 	for rows.Next() {
 		item, err := scanWorklog(rows)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if filters.Metadata == nil || filters.Metadata.matches(item.Metadata) {
-			items = append(items, item)
+			if err := visit(item); err != nil {
+				return err
+			}
 		}
 	}
 
-	return items, rows.Err()
+	return rows.Err()
 }
 
 func (s *Service) listActiveForDeleteWithQueryer(ctx context.Context, filters EffectiveDeleteFilters, queryer sqlQueryer) ([]LocalWorklog, error) {
