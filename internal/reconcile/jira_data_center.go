@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -245,546 +244,53 @@ func (s *Service) CreateJiraDataPushPlan(ctx context.Context, cfg config.Effecti
 	return plan, nil
 }
 
-func (s *Service) buildJiraDataPushPlan(ctx context.Context, cfg config.EffectiveConfig, routeProfile string, windowFrom, windowTo time.Time, onlyDeleted bool, options ...PlanOptions) (plan Plan, err error) {
-	opts := resolvePlanOptions(options)
-	fingerprint, err := config.FingerprintEffective(cfg)
-	if err != nil {
-		return Plan{}, err
-	}
-	routes, err := resolveJiraDataRouteProfile(cfg, routeProfile)
-	if err != nil {
-		return Plan{}, err
-	}
-	localRows, err := s.listActiveWindow(windowFrom, windowTo)
-	if err != nil {
-		return Plan{}, err
-	}
-
-	defer func() {
-		if err == nil {
-			sealPushSnapshot(&plan, localRows, routes)
-		}
-	}()
-	activeRows := worklogsToRows(localRows)
-	plan = Plan{
-		ID:                uuid.NewString(),
-		Direction:         "push",
-		AdapterFamily:     "jira-data-center",
-		ConfigFingerprint: fingerprint,
-		WindowFromUTC:     windowFrom.UTC(),
-		WindowToUTC:       windowTo.UTC(),
-		CreatedAt:         s.now().UTC(),
-		PlanningStatus:    "ready",
-	}
-	if routes.isReportingOnly() {
-		return s.buildJiraDataReportingPushPlan(ctx, cfg, routeProfile, windowFrom, windowTo, onlyDeleted, plan, routes, activeRows, opts)
-	}
-	opts.Reporter.Start(progress.Event{Phase: "fetching", Message: "plan reconcile jira-data-center push"})
-	defer func() {
-		opts.Reporter.Finish(progress.Event{Phase: "finalizing", Message: "plan reconcile jira-data-center push complete"})
-	}()
-	remoteOwnedIssues, failedInstances, err := s.fetchJiraDataRemoteOwnedIssues(ctx, cfg, routes, windowFrom, windowTo, opts.ExcludedRemoteOwnedIssueKeys)
-	if err != nil {
-		return Plan{}, err
-	}
-	issueKeys := unionKeys(activeRows, remoteOwnedIssues)
-	planned := make([]jiraDataPlannedScope, 0, len(issueKeys))
-	items := make([]PlanItem, 0, len(issueKeys))
-	failedScopeInstances := map[string]struct{}{}
-	for _, issueKey := range issueKeys {
-		activePayload := sortRows(activeRows[issueKey])
-		localPayload := activePayload
-		route, ok, err := routes.resolve(issueKey)
-		if err != nil {
-			return Plan{}, err
-		}
-		if !ok {
-			if opts.SuppressMissingRoutes {
-				continue
-			}
-			item := newPlanItem(plan, issueKey, activePayload)
-			item.RouteProfile = routeProfile
-			applyActiveLocalMetrics(&item, activePayload)
-			item.PlanStatus = "blocked"
-			item.PlannedAction = "none"
-			item.ComparisonStatus = "not_checked"
-			item.ReasonCode = "missing_route"
-			item.ReasonDetail = "Jira Data Center routing is missing for this issue scope"
-			item.DeliveryKey = buildDeliveryKey(item)
-			items = append(items, item)
-			continue
-		}
-		if route.reporting {
-			if err := validateReportingTargetOwnership(cfg, "jira-data-center", routeProfile, route.targetIssue); err != nil {
-				return Plan{}, err
-			}
-		}
-		if failure, ok := failedInstances[route.targetInstance]; ok {
-			item := newPlanItem(plan, issueKey, localPayload)
-			item.RouteProfile = routeProfile
-			item.TargetAdapterFamily = "jira-data-center"
-			item.TargetAdapterInstance = route.targetInstance
-			item.TargetIssue = route.targetIssue
-			item.InspectionSummary = InspectionSummary{
-				LocalRowCount:          len(activePayload),
-				LocalTotalSeconds:      sumRows(activePayload),
-				SourceIssueKeys:        []string{issueKey},
-				PerSourceTotals:        map[string]int{issueKey: sumRows(activePayload)},
-				ResolvedTargetInstance: route.targetInstance,
-				ResolvedTargetIssue:    route.targetIssue,
-			}
-			applyActiveLocalMetrics(&item, activePayload)
-			applyJiraDataCheckFailed(&item, failure)
-			item.DeliveryKey = buildDeliveryKey(item)
-			items = append(items, item)
-			failedScopeInstances[route.targetInstance] = struct{}{}
-			continue
-		}
-		if route.reporting {
-			for i := range localPayload {
-				localPayload[i].IssueKey = route.targetIssue
-				localPayload[i].Description = jiradatacenter.ReportingDescription(issueKey, localPayload[i].Description)
-			}
-		}
-		planned = append(planned, jiraDataPlannedScope{issueKey: issueKey, activePayload: activePayload, localPayload: localPayload, route: route})
-	}
-	fetchedScopes, err := s.fetchJiraDataPushScopes(ctx, cfg, planned, windowFrom, windowTo)
-	if err != nil {
-		return Plan{}, err
-	}
-	opts.Reporter.Event(progress.Event{Phase: "fetching", ScopeDone: len(fetchedScopes), ScopeTotal: len(planned), Message: "fetched jira-data-center remote scopes"})
-	for _, scope := range planned {
-		fetched := fetchedScopes[scope.issueKey]
-		item := newPlanItem(plan, scope.issueKey, scope.localPayload)
-		item.RouteProfile = routeProfile
-		item.TargetAdapterFamily = "jira-data-center"
-		item.TargetAdapterInstance = scope.route.targetInstance
-		item.TargetIssue = scope.route.targetIssue
-		item.RemoteRowCount = len(fetched.targetRows)
-		item.RemoteTotal = sumRows(fetched.targetRows)
-		item.InspectionSummary = InspectionSummary{
-			LocalRowCount:          len(scope.activePayload),
-			LocalTotalSeconds:      sumRows(scope.activePayload),
-			RemoteRowCount:         len(fetched.targetRows),
-			RemoteTotalSeconds:     sumRows(fetched.targetRows),
-			SourceIssueKeys:        []string{scope.issueKey},
-			PerSourceTotals:        map[string]int{scope.issueKey: sumRows(scope.activePayload)},
-			ResolvedTargetInstance: scope.route.targetInstance,
-			ResolvedTargetIssue:    scope.route.targetIssue,
-			ForeignAuthorPresent:   fetched.foreignPresent,
-		}
-		applyActiveLocalMetrics(&item, scope.activePayload)
-		switch {
-		case fetched.failure != nil:
-			applyJiraDataCheckFailed(&item, *fetched.failure)
-		case rowsEqual(scope.localPayload, fetched.targetRows):
-			item.PlanStatus = "skipped"
-			item.PlannedAction = "none"
-			item.ComparisonStatus = "match"
-			item.ReasonCode = "exact_match"
-			item.ReasonDetail = "Jira Data Center rows already match the local ledger"
-			applyInspectionRowDiffSummary(&item, scope.localPayload, fetched.targetRows)
-		case len(fetched.targetRows) == 0:
-			item.PlanStatus = "ready"
-			item.PlannedAction = "create"
-			item.ComparisonStatus = "remote_missing"
-			item.ReasonCode = "remote_missing"
-			item.ReasonDetail = "Jira Data Center scope has no normalized remote rows and will be created"
-			applyInspectionRowDiffSummary(&item, scope.localPayload, fetched.targetRows)
-		default:
-			item.PlanStatus = "ready"
-			item.PlannedAction = "replace"
-			item.ComparisonStatus = "remote_diff"
-			item.ReasonCode = "remote_diff"
-			item.ReasonDetail = "Jira Data Center scope differs from the saved local payload"
-			applyInspectionRowDiffSummary(&item, scope.localPayload, fetched.targetRows)
-		}
-		item.DeliveryKey = buildDeliveryKey(item)
-		items = append(items, item)
-	}
-	for instanceName, failure := range failedInstances {
-		if _, ok := failedScopeInstances[instanceName]; ok {
-			continue
-		}
-		item := newPlanItem(plan, instanceName, nil)
-		item.RouteProfile = routeProfile
-		item.TargetAdapterFamily = "jira-data-center"
-		item.TargetAdapterInstance = instanceName
-		item.TargetIssue = instanceName
-		item.InspectionSummary = InspectionSummary{
-			ResolvedTargetInstance: instanceName,
-			ResolvedTargetIssue:    instanceName,
-		}
-		applyJiraDataCheckFailed(&item, failure)
-		item.DeliveryKey = buildDeliveryKey(item)
-		items = append(items, item)
-	}
-
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].TargetIssue != items[j].TargetIssue {
-			return items[i].TargetIssue < items[j].TargetIssue
-		}
-		return items[i].IssueKey < items[j].IssueKey
-	})
-	plan.Items = items
-	plan.PlanningStatus = derivePlanningStatus(items, nil)
-	normalizePlanSummary(&plan)
-	opts.Reporter.Event(progress.Event{Phase: "finalizing", ScopeDone: len(items), ScopeTotal: len(items), Message: "saved jira-data-center push plan"})
-	return plan, nil
-}
-
-func (s *Service) buildJiraDataReportingPushPlan(ctx context.Context, cfg config.EffectiveConfig, routeProfile string, windowFrom, windowTo time.Time, onlyDeleted bool, plan Plan, routes jiraRouteProfile, activeRows map[string][]model.Row, opts PlanOptions) (Plan, error) {
-	opts.Reporter.Start(progress.Event{Phase: "fetching", Message: "plan reconcile jira-data-center push"})
-	defer func() {
-		opts.Reporter.Finish(progress.Event{Phase: "finalizing", Message: "plan reconcile jira-data-center push complete"})
-	}()
-	issueKeys := sortedKeys(activeRows)
-	items := make([]PlanItem, 0, len(issueKeys))
-	groupOrder := make([]string, 0)
-	groups := map[string]*reportingScopeGroup{}
-
-	for _, route := range routes.uniqueReportingTargets() {
-		groupKey := "jira-data-center\x00" + route.targetInstance + "\x00" + route.targetIssue
-		if _, ok := groups[groupKey]; ok {
-			continue
-		}
-		groups[groupKey] = newReportingScopeGroup("jira-data-center", route.targetInstance, route.targetIssue)
-		groupOrder = append(groupOrder, groupKey)
-	}
-
-	for _, issueKey := range issueKeys {
-		activePayload := sortRows(activeRows[issueKey])
-		route, ok, err := routes.resolve(issueKey)
-		if err != nil {
-			return Plan{}, err
-		}
-		if !ok {
-			if opts.SuppressMissingRoutes {
-				continue
-			}
-			item := newPlanItem(plan, issueKey, activePayload)
-			item.RouteProfile = routeProfile
-			applyActiveLocalMetrics(&item, activePayload)
-			item.PlanStatus = "blocked"
-			item.PlannedAction = "none"
-			item.ComparisonStatus = "not_checked"
-			item.ReasonCode = "missing_route"
-			item.ReasonDetail = "Jira Data Center routing is missing for this issue scope"
-			item.DeliveryKey = buildDeliveryKey(item)
-			items = append(items, item)
-			continue
-		}
-		if err := validateReportingTargetOwnership(cfg, "jira-data-center", routeProfile, route.targetIssue); err != nil {
-			return Plan{}, err
-		}
-
-		groupKey := "jira-data-center\x00" + route.targetInstance + "\x00" + route.targetIssue
-		group := groups[groupKey]
-		group.addSource(issueKey, activePayload, jiradatacenter.ReportingDescription)
-	}
-
-	fetchedGroups, err := s.fetchJiraDataReportingGroups(ctx, cfg, groups, windowFrom, windowTo)
-	if err != nil {
-		return Plan{}, err
-	}
-	opts.Reporter.Event(progress.Event{Phase: "fetching", ScopeDone: len(fetchedGroups), ScopeTotal: len(groupOrder), Message: "fetched jira-data-center reporting scopes"})
-	for _, groupKey := range groupOrder {
-		group := groups[groupKey]
-		fetched := fetchedGroups[groupKey]
-		desiredRows := sortRows(group.DesiredRows)
-		cleanupRows := normalizeDeletedJiraDataRows(group.TargetIssue, fetched.remoteScope)
-
-		item := newPlanItem(plan, group.TargetIssue, desiredRows)
-		item.RouteProfile = routeProfile
-		item.TargetAdapterFamily = group.TargetAdapterFamily
-		item.TargetAdapterInstance = group.TargetAdapterInstance
-		item.TargetIssue = group.TargetIssue
-		remoteRows := fetched.targetRows
-		if len(desiredRows) == 0 && len(cleanupRows) > 0 {
-			remoteRows = cleanupRows
-		}
-		item.RemoteRowCount = len(remoteRows)
-		item.RemoteTotal = sumRows(remoteRows)
-		item.InspectionSummary = InspectionSummary{
-			LocalRowCount:          len(desiredRows),
-			LocalTotalSeconds:      sumRows(desiredRows),
-			RemoteRowCount:         len(remoteRows),
-			RemoteTotalSeconds:     sumRows(remoteRows),
-			SourceIssueKeys:        group.sortedSourceIssueKeys(),
-			PerSourceTotals:        clonePerSourceTotals(group.PerSourceTotals),
-			ResolvedTargetInstance: group.TargetAdapterInstance,
-			ResolvedTargetIssue:    group.TargetIssue,
-			ForeignAuthorPresent:   fetched.foreignPresent,
-		}
-
-		switch {
-		case fetched.failure != nil:
-			applyJiraDataCheckFailed(&item, *fetched.failure)
-		case len(desiredRows) == 0 && len(fetched.remoteScope) == 0:
-			item.PlanStatus = "skipped"
-			item.PlannedAction = "none"
-			item.ComparisonStatus = "match"
-			item.ReasonCode = "exact_match"
-			item.ReasonDetail = "Jira Data Center scope already matches the local empty state"
-			applyInspectionRowDiffCounts(&item, rowDiffCounts{})
-		case len(desiredRows) == 0:
-			item.PlanStatus = "ready"
-			item.PlannedAction = "delete"
-			item.ComparisonStatus = "remote_present"
-			item.ReasonCode = "remote_present"
-			item.ReasonDetail = "Jira Data Center scope contains rows that should be deleted"
-			applyInspectionRowDiffSummary(&item, nil, remoteRows)
-		case rowsEqual(desiredRows, fetched.targetRows):
-			item.PlanStatus = "skipped"
-			item.PlannedAction = "none"
-			item.ComparisonStatus = "match"
-			item.ReasonCode = "exact_match"
-			item.ReasonDetail = "Jira Data Center rows already match the local ledger"
-			applyInspectionRowDiffSummary(&item, desiredRows, fetched.targetRows)
-		case len(fetched.targetRows) == 0:
-			item.PlanStatus = "ready"
-			item.PlannedAction = "create"
-			item.ComparisonStatus = "remote_missing"
-			item.ReasonCode = "remote_missing"
-			item.ReasonDetail = "Jira Data Center scope has no normalized remote rows and will be created"
-			applyInspectionRowDiffSummary(&item, desiredRows, fetched.targetRows)
-		default:
-			item.PlanStatus = "ready"
-			item.PlannedAction = "replace"
-			item.ComparisonStatus = "remote_diff"
-			item.ReasonCode = "remote_diff"
-			item.ReasonDetail = "Jira Data Center scope differs from the saved local payload"
-			applyInspectionRowDiffSummary(&item, desiredRows, fetched.targetRows)
-		}
-
-		item.DeliveryKey = buildDeliveryKey(item)
-		items = append(items, item)
-	}
-
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].TargetIssue != items[j].TargetIssue {
-			return items[i].TargetIssue < items[j].TargetIssue
-		}
-		return items[i].IssueKey < items[j].IssueKey
-	})
-	plan.Items = items
-	plan.PlanningStatus = derivePlanningStatus(items, nil)
-	normalizePlanSummary(&plan)
-	opts.Reporter.Event(progress.Event{Phase: "finalizing", ScopeDone: len(items), ScopeTotal: len(items), Message: "saved jira-data-center push plan"})
-	return plan, nil
-}
-
-type jiraDataPlannedScope struct {
-	issueKey      string
-	activePayload []model.Row
-	localPayload  []model.Row
-	route         jiraResolvedRoute
-}
-
-type jiraDataFetchedScope struct {
-	targetRows     []model.Row
-	remoteScope    []jiradatacenter.Worklog
-	foreignPresent bool
-	failure        *jiraDataFetchFailure
-}
-
-type jiraDataFetchFailure struct {
-	reasonCode   string
-	reasonDetail string
-}
-
-func (s *Service) fetchJiraDataRemoteOwnedIssues(ctx context.Context, cfg config.EffectiveConfig, routes jiraRouteProfile, windowFrom, windowTo time.Time, excludedIssueKeys []string) (map[string]bool, map[string]jiraDataFetchFailure, error) {
-	owned := make(map[string]bool)
-	failed := make(map[string]jiraDataFetchFailure)
-	excluded := stringSet(excludedIssueKeys)
-	grouped := routes.groupedTargetInstances()
-	for instanceName := range grouped {
-		instance, err := requireJiraDataInstance(cfg, instanceName)
-		if err != nil {
-			return nil, nil, err
-		}
-		client := s.newJiraDataClient(instance)
-		jql := fmt.Sprintf("worklogAuthor = currentUser() AND worklogDate >= \"%s\" AND worklogDate <= \"%s\"", windowFrom.Format("2006-01-02"), windowTo.Format("2006-01-02"))
-		issues, err := client.SearchIssues(ctx, jql, nil)
-		if err != nil {
-			failed[instanceName] = classifyJiraDataFetchFailure(err)
-			continue
-		}
-		for _, issue := range issues {
-			if _, ok := excluded[issue.Key]; ok {
-				continue
-			}
-			route, ok, err := routes.resolve(issue.Key)
+func (s *Service) buildJiraDataPushPlan(ctx context.Context, cfg config.EffectiveConfig, routeProfile string, windowFrom, windowTo time.Time, _ bool, options ...PlanOptions) (Plan, error) {
+	adapter := jiraPushAdapter{
+		family:               "jira-data-center",
+		label:                "Jira Data Center",
+		resolveRoutes:        resolveJiraDataRouteProfile,
+		reportingDescription: jiradatacenter.ReportingDescription,
+		open: func(name string) (jiraPushInstance, error) {
+			instance, err := requireJiraDataInstance(cfg, name)
 			if err != nil {
-				return nil, nil, err
+				return jiraPushInstance{}, err
 			}
-			if !ok || route.reporting || route.targetInstance != instanceName {
-				continue
-			}
-			owned[issue.Key] = true
-		}
+			client := s.newJiraDataClient(instance)
+			return newJiraPushInstance(client,
+				func(ctx context.Context, issue jiradatacenter.IssueBrief) (string, error) {
+					return issue.Key, nil
+				}, classifyJiraDataFetchFailure,
+				func(request jiraScopeRequest, worklogs []jiradatacenter.Worklog, user jiradatacenter.User, from, to time.Time) jiraFetchedScope {
+					rows, _ := jiradatacenter.NormalizeIssueWorklogs(request.issue, worklogs, user, from, to)
+					scope := jiraFetchedScope{
+						targetRows:     sortRows(rows),
+						foreignPresent: hasForeignJiraWorklogs(worklogs, user, from, to),
+					}
+					if request.inspectCleanup {
+						owned := filterJiraWorklogsByUserAndWindow(worklogs, user, from, to)
+						scope.hasOwnedWorklogs = len(owned) > 0
+						scope.cleanupRows = normalizeDeletedJiraDataRows(request.issue, owned)
+					}
+					return scope
+				}), nil
+		},
 	}
-	return owned, failed, nil
+	return s.buildJiraPushPlan(ctx, cfg, routeProfile, windowFrom, windowTo, adapter, resolvePlanOptions(options))
 }
 
-func classifyJiraDataFetchFailure(err error) jiraDataFetchFailure {
+func classifyJiraDataFetchFailure(err error) jiraFetchFailure {
 	var requestErr *jiradatacenter.RequestError
 	if errors.As(err, &requestErr) {
 		switch requestErr.StatusCode {
 		case 401, 403:
-			return jiraDataFetchFailure{reasonCode: "auth_error", reasonDetail: "jira data center authentication failed"}
+			return jiraFetchFailure{reasonCode: "auth_error", reasonDetail: "jira data center authentication failed"}
 		case 404:
-			return jiraDataFetchFailure{reasonCode: "not_found", reasonDetail: "jira data center resource not found"}
+			return jiraFetchFailure{reasonCode: "not_found", reasonDetail: "jira data center resource not found"}
 		default:
-			return jiraDataFetchFailure{reasonCode: "remote_error", reasonDetail: requestErr.Error()}
+			return jiraFetchFailure{reasonCode: "remote_error", reasonDetail: requestErr.Error()}
 		}
 	}
-	return jiraDataFetchFailure{reasonCode: "unexpected_error", reasonDetail: err.Error()}
-}
-
-func ptrJiraDataFetchFailure(f jiraDataFetchFailure) *jiraDataFetchFailure { return &f }
-
-func applyJiraDataCheckFailed(item *PlanItem, failure jiraDataFetchFailure) {
-	item.PlanStatus = "check_failed"
-	item.PlannedAction = "none"
-	item.ComparisonStatus = "check_failed"
-	item.ReasonCode = failure.reasonCode
-	item.ReasonDetail = failure.reasonDetail
-}
-
-func (s *Service) fetchJiraDataPushScopes(ctx context.Context, cfg config.EffectiveConfig, planned []jiraDataPlannedScope, windowFrom, windowTo time.Time) (map[string]jiraDataFetchedScope, error) {
-	grouped := map[string][]jiraDataPlannedScope{}
-	for _, scope := range planned {
-		grouped[scope.route.targetInstance] = append(grouped[scope.route.targetInstance], scope)
-	}
-	results := make(chan struct {
-		key   string
-		scope jiraDataFetchedScope
-	}, len(planned))
-	var wg sync.WaitGroup
-	for instanceName, scopes := range grouped {
-		instanceName, scopes := instanceName, scopes
-		instance, err := requireJiraDataInstance(cfg, instanceName)
-		if err != nil {
-			return nil, err
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			client := s.newJiraDataClient(instance)
-			user, err := client.CurrentUser(ctx)
-			if err != nil {
-				failure := classifyJiraDataFetchFailure(err)
-				for _, scope := range scopes {
-					results <- struct {
-						key   string
-						scope jiraDataFetchedScope
-					}{key: scope.issueKey, scope: jiraDataFetchedScope{failure: &failure}}
-				}
-				return
-			}
-			for _, scope := range scopes {
-				worklogItems, err := client.ListIssueWorklogs(ctx, scope.route.targetIssue)
-				if err != nil {
-					results <- struct {
-						key   string
-						scope jiraDataFetchedScope
-					}{
-						key:   scope.issueKey,
-						scope: jiraDataFetchedScope{failure: ptrJiraDataFetchFailure(classifyJiraDataFetchFailure(err))},
-					}
-					continue
-				}
-				userRows, _ := jiradatacenter.NormalizeIssueWorklogs(scope.route.targetIssue, worklogItems, user, windowFrom, windowTo)
-				results <- struct {
-					key   string
-					scope jiraDataFetchedScope
-				}{
-					key: scope.issueKey,
-					scope: jiraDataFetchedScope{
-						targetRows:     sortRows(userRows),
-						remoteScope:    filterJiraWorklogsByUserAndWindow(worklogItems, user, windowFrom, windowTo),
-						foreignPresent: hasForeignJiraWorklogs(worklogItems, user, windowFrom, windowTo),
-					},
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	close(results)
-	fetched := make(map[string]jiraDataFetchedScope, len(planned))
-	for result := range results {
-		fetched[result.key] = result.scope
-	}
-	return fetched, nil
-}
-
-func (s *Service) fetchJiraDataReportingGroups(ctx context.Context, cfg config.EffectiveConfig, groups map[string]*reportingScopeGroup, windowFrom, windowTo time.Time) (map[string]jiraDataFetchedScope, error) {
-	groupedByInstance := map[string][]string{}
-	for key, group := range groups {
-		groupedByInstance[group.TargetAdapterInstance] = append(groupedByInstance[group.TargetAdapterInstance], key)
-	}
-	results := make(chan struct {
-		key   string
-		scope jiraDataFetchedScope
-	}, len(groups))
-	var wg sync.WaitGroup
-	for instanceName, keys := range groupedByInstance {
-		instanceName, keys := instanceName, keys
-		instance, err := requireJiraDataInstance(cfg, instanceName)
-		if err != nil {
-			return nil, err
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			client := s.newJiraDataClient(instance)
-			user, err := client.CurrentUser(ctx)
-			if err != nil {
-				failure := classifyJiraDataFetchFailure(err)
-				for _, key := range keys {
-					results <- struct {
-						key   string
-						scope jiraDataFetchedScope
-					}{key: key, scope: jiraDataFetchedScope{failure: &failure}}
-				}
-				return
-			}
-			for _, key := range keys {
-				group := groups[key]
-				worklogItems, err := client.ListIssueWorklogs(ctx, group.TargetIssue)
-				if err != nil {
-					results <- struct {
-						key   string
-						scope jiraDataFetchedScope
-					}{
-						key:   key,
-						scope: jiraDataFetchedScope{failure: ptrJiraDataFetchFailure(classifyJiraDataFetchFailure(err))},
-					}
-					continue
-				}
-				userRows, _ := jiradatacenter.NormalizeIssueWorklogs(group.TargetIssue, worklogItems, user, windowFrom, windowTo)
-				results <- struct {
-					key   string
-					scope jiraDataFetchedScope
-				}{
-					key: key,
-					scope: jiraDataFetchedScope{
-						targetRows:     sortRows(userRows),
-						remoteScope:    filterJiraWorklogsByUserAndWindow(worklogItems, user, windowFrom, windowTo),
-						foreignPresent: hasForeignJiraWorklogs(worklogItems, user, windowFrom, windowTo),
-					},
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	close(results)
-	fetched := make(map[string]jiraDataFetchedScope, len(groups))
-	for result := range results {
-		fetched[result.key] = result.scope
-	}
-	return fetched, nil
+	return jiraFetchFailure{reasonCode: "unexpected_error", reasonDetail: err.Error()}
 }
 
 type resolvedJiraPullInstance struct {
