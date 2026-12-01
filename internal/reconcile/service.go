@@ -1713,47 +1713,7 @@ func (s *Service) listPlansByIDPrefix(prefix string, limit int, createdRange *pl
 		query += ` ORDER BY p.created_at DESC, p.id DESC LIMIT ?`
 		args = append(args, limit)
 	}
-	query += `
-	),
-		attempt_times AS (
-			SELECT
-				a.plan_item_id,
-				MAX(a.created_at) AS latest_created_at,
-				MAX(CASE WHEN a.attempt_state = 'succeeded' THEN 1 ELSE 0 END) AS has_succeeded
-			FROM selected_plans p
-			JOIN saved_plan_items i ON i.plan_id = p.id
-			JOIN delivery_attempts a ON a.plan_item_id = i.id
-			GROUP BY a.plan_item_id
-		),
-		latest_attempts AS (
-			SELECT
-				t.plan_item_id,
-				t.latest_created_at,
-				t.has_succeeded,
-				MAX(CASE WHEN a.attempt_state = 'pending' THEN 1 ELSE 0 END) AS has_pending,
-				MAX(CASE WHEN a.attempt_state = 'failed' THEN 1 ELSE 0 END) AS has_failed,
-				MAX(CASE WHEN a.attempt_state = 'uncertain' THEN 1 ELSE 0 END) AS has_uncertain
-			FROM attempt_times t
-			JOIN delivery_attempts a
-				ON a.plan_item_id = t.plan_item_id
-				AND a.created_at = t.latest_created_at
-			GROUP BY t.plan_item_id, t.latest_created_at, t.has_succeeded
-		),
-		effective_items AS (
-			SELECT
-				i.*,
-				CASE
-					WHEN a.has_succeeded = 1 THEN 'succeeded'
-					WHEN a.has_uncertain = 1 THEN 'uncertain'
-					WHEN a.has_failed = 1 THEN 'failed'
-					WHEN a.has_pending = 1 AND a.latest_created_at < ? THEN 'uncertain'
-					WHEN a.has_pending = 1 THEN 'pending'
-					ELSE 'not_attempted'
-				END AS execution_state
-			FROM selected_plans p
-			JOIN saved_plan_items i ON i.plan_id = p.id
-			LEFT JOIN latest_attempts a ON a.plan_item_id = i.id
-		)
+	query += `)` + effectivePlanItems + `
 		SELECT
 			p.id,
 			p.plan_direction,
@@ -1775,7 +1735,7 @@ func (s *Service) listPlansByIDPrefix(prefix string, limit int, createdRange *pl
 		FROM selected_plans p
 		LEFT JOIN effective_items i ON i.plan_id = p.id
 	`
-	args = append(args, sqlitestore.RFC3339UTC(s.now().UTC().Add(-15*time.Minute)))
+	args = append(args, pendingCutoff(s.now()))
 	query += `
 		GROUP BY p.id, p.plan_direction, p.adapter_family, p.adapter_families_json, p.target_instances_json, p.created_at, p.aggregate_status
 		ORDER BY p.created_at DESC, p.id DESC`
@@ -1826,27 +1786,17 @@ func (s *Service) listPlansByIDPrefix(prefix string, limit int, createdRange *pl
 }
 
 func (s *Service) ApplyPlan(ctx context.Context, cfg config.EffectiveConfig, id string, options ...ApplyOptions) (ApplyResult, error) {
-	return s.executeSavedPlan(ctx, cfg, id, "", func(item PlanItem) bool {
-		return item.PlanStatus == "ready" && item.ExecutionState == "not_attempted"
-	}, options...)
+	return s.executeSavedPlan(ctx, cfg, id, "not_attempted", "", options...)
 }
 
 func (s *Service) RetryPlan(ctx context.Context, cfg config.EffectiveConfig, id string, only string, options ...ApplyOptions) (ApplyResult, error) {
-	switch only {
-	case "failed":
-		return s.executeSavedPlan(ctx, cfg, id, only, func(item PlanItem) bool {
-			return item.PlanStatus == "ready" && item.ExecutionState == "failed"
-		}, options...)
-	case "uncertain":
-		return s.executeSavedPlan(ctx, cfg, id, only, func(item PlanItem) bool {
-			return item.PlanStatus == "ready" && item.ExecutionState == "uncertain"
-		}, options...)
-	default:
+	if only != "failed" && only != "uncertain" {
 		return ApplyResult{}, fmt.Errorf("retry scope must be failed or uncertain")
 	}
+	return s.executeSavedPlan(ctx, cfg, id, only, only, options...)
 }
 
-func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConfig, id, retryScope string, selectItem func(PlanItem) bool, options ...ApplyOptions) (ApplyResult, error) {
+func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConfig, id, state, retryScope string, options ...ApplyOptions) (ApplyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ApplyResult{}, err
 	}
@@ -1854,6 +1804,17 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 	plan, err := s.LoadPlan(id)
 	if err != nil {
 		return ApplyResult{}, err
+	}
+
+	execution := plan.selectExecution(state)
+	review := execution.review(plan.ID, plan.Direction)
+	if err := review.requireToken(opts.ReviewToken); err != nil {
+		return ApplyResult{}, err
+	}
+	if opts.OnReview != nil {
+		if err := opts.OnReview(review); err != nil {
+			return ApplyResult{}, err
+		}
 	}
 
 	fingerprint, err := config.FingerprintEffective(cfg)
@@ -1864,54 +1825,17 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 		return ApplyResult{}, fmt.Errorf("saved plan config fingerprint does not match current config; prepare a new plan: %w", ErrPrecondition)
 	}
 
-	ready := make([]PlanItem, 0)
-	skipped := 0
-	for _, item := range plan.Items {
-		if selectItem(item) {
-			ready = append(ready, item)
-			continue
-		}
-		skipped++
-	}
+	ready := execution.selected
+	skipped := len(plan.Items) - len(ready)
 	if len(ready) == 0 {
 		if retryScope != "" {
 			return ApplyResult{}, fmt.Errorf("saved plan has no %s ready scopes: %w", retryScope, ErrPrecondition)
 		}
 		return ApplyResult{}, fmt.Errorf("saved plan has no unapplied ready scopes: %w", ErrPrecondition)
 	}
-	// Validate the complete execution set before attempts or mutations begin.
-	selectedPushGroups := map[string]bool{}
-	for _, item := range ready {
-		if item.PlanDirection == "push" {
-			selectedPushGroups[pushExecutionGroupKey(item)] = true
-		}
+	if err := execution.validateTiming(); err != nil {
+		return ApplyResult{}, err
 	}
-	for _, item := range plan.Items {
-		if !selectItem(item) && !(item.PlanStatus == "ready" && item.PlanDirection == "push" && selectedPushGroups[pushExecutionGroupKey(item)]) {
-			continue
-		}
-		for _, row := range item.Payload {
-			if !worklogs.HasMinutePrecision(row.StartedAtUTC, row.DurationSeconds) {
-				return ApplyResult{}, ValidationError{Message: "saved plan contains second-precision timing; run 'workledger plan reconcile' to generate a new plan"}
-			}
-		}
-	}
-
-	sort.Slice(ready, func(i, j int) bool {
-		if ready[i].TargetIssue != ready[j].TargetIssue {
-			return ready[i].TargetIssue < ready[j].TargetIssue
-		}
-		if ready[i].TargetAdapterFamily != ready[j].TargetAdapterFamily {
-			return ready[i].TargetAdapterFamily < ready[j].TargetAdapterFamily
-		}
-		if ready[i].TargetAdapterInstance != ready[j].TargetAdapterInstance {
-			return ready[i].TargetAdapterInstance < ready[j].TargetAdapterInstance
-		}
-		if !ready[i].WindowFromUTC.Equal(ready[j].WindowFromUTC) {
-			return ready[i].WindowFromUTC.Before(ready[j].WindowFromUTC)
-		}
-		return ready[i].ID < ready[j].ID
-	})
 
 	result := ApplyResult{PlanID: plan.ID, RetryScope: retryScope, SkippedCount: skipped, UnattemptedCount: len(ready)}
 	opts.Reporter.Start(progress.Event{
@@ -1923,11 +1847,9 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 		Message:    "plan apply",
 	})
 
-	pullItems, pushItems := splitPlanExecutionItems(ready)
-	allReadyPushItems := allReadyPushExecutionItems(plan.Items)
 	var scopeDone int
 	var workDone int
-	for _, item := range pullItems {
+	for _, item := range execution.pulls {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
@@ -1980,8 +1902,8 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 			Message:       outcome.applyMessage,
 		})
 	}
-	if len(pushItems) > 0 {
-		pushResult, err := s.executeSavedPushGroups(ctx, cfg, retryScope, pushItems, allReadyPushItems, scopeDone, workDone, len(ready), totalApplyWorkUnits(ready), opts)
+	if len(execution.pushes) > 0 {
+		pushResult, err := s.executeSavedPushGroups(ctx, cfg, retryScope, execution.pushes, scopeDone, workDone, len(ready), totalApplyWorkUnits(ready), opts)
 		result.AppliedCount += pushResult.appliedCount
 		result.FailedCount += pushResult.failedCount
 		result.TrashArchivedCount += pushResult.trashArchivedCount
@@ -2020,17 +1942,6 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 	return result, nil
 }
 
-func (s *Service) executeSavedPlanItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, retryScope string) (applyItemExecution, error) {
-	switch item.PlanDirection {
-	case "", "pull":
-		return s.executePullItem(ctx, item)
-	case "push":
-		return s.executePushItem(ctx, cfg, item, retryScope)
-	default:
-		return applyItemExecution{}, fmt.Errorf("unsupported plan direction %q", item.PlanDirection)
-	}
-}
-
 func (s *Service) executePullItem(ctx context.Context, item PlanItem) (applyItemExecution, error) {
 	if err := ctx.Err(); err != nil {
 		return applyItemExecution{}, err
@@ -2051,58 +1962,6 @@ func (s *Service) executePullItem(ctx context.Context, item PlanItem) (applyItem
 		executed:           true,
 		applyMessage:       message,
 		trashArchivedCount: archivedCount,
-	}, nil
-}
-
-func (s *Service) executePushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, retryScope string) (applyItemExecution, error) {
-	if retryScope == "uncertain" {
-		reconciledState, message, err := s.reconcileUncertainPushItem(ctx, cfg, item)
-		if err != nil {
-			return applyItemExecution{}, err
-		}
-		switch reconciledState {
-		case "succeeded":
-			if err := s.recordDeliveryAttempt(item.PlanID, item.ID, "succeeded", message); err != nil {
-				return applyItemExecution{}, err
-			}
-			return applyItemExecution{executed: true, applyMessage: message}, nil
-		case "uncertain":
-			if err := s.recordDeliveryAttempt(item.PlanID, item.ID, "uncertain", message); err != nil {
-				return applyItemExecution{}, err
-			}
-			return applyItemExecution{failed: true, applyMessage: message}, nil
-		}
-	}
-
-	if err := s.recordDeliveryAttempt(item.PlanID, item.ID, "pending", "push delivery started"); err != nil {
-		return applyItemExecution{}, err
-	}
-
-	pushResult, err := s.applyPushItem(ctx, cfg, item, []PlanItem{item})
-	if err != nil {
-		finalState := pushFailureState(err, retryScope)
-		if attemptErr := s.recordDeliveryAttempt(item.PlanID, item.ID, finalState, err.Error()); attemptErr != nil {
-			return applyItemExecution{}, attemptErr
-		}
-		return applyItemExecution{
-			failed:             true,
-			applyMessage:       err.Error(),
-			trashArchivedCount: pushResult.trashArchivedCount,
-			warnings:           append([]string(nil), pushResult.warnings...),
-		}, nil
-	}
-	message := pushApplySuccessMessage(item.TargetAdapterFamily)
-	if len(pushResult.warnings) > 0 {
-		message = message + " with warnings"
-	}
-	if err := s.recordDeliveryAttempt(item.PlanID, item.ID, "succeeded", "push delivery succeeded"); err != nil {
-		return applyItemExecution{}, err
-	}
-	return applyItemExecution{
-		executed:           true,
-		applyMessage:       message,
-		trashArchivedCount: pushResult.trashArchivedCount,
-		warnings:           append([]string(nil), pushResult.warnings...),
 	}, nil
 }
 
@@ -2549,20 +2408,14 @@ func (s *Service) insertPlan(ctx context.Context, plan Plan) error {
 }
 
 func (s *Service) loadPlanItems(planID string) ([]PlanItem, error) {
-	attemptsByItem, err := s.loadDeliveryAttempts(planID)
-	if err != nil {
-		return nil, err
-	}
-
-	rows, err := s.store.DB().Query(`
+	rows, err := s.store.DB().Query(`WITH selected_plans AS (SELECT id FROM saved_plans WHERE id = ?)`+effectivePlanItems+`
 		SELECT
 			id, plan_id, issue_key, plan_direction, target_adapter_family, target_adapter_instance, target_issue, route_profile,
 			window_from_utc, window_to_utc, plan_status, planned_action, comparison_status, reason_code, reason_detail,
 			payload_json, inspection_summary_json, delivery_key, local_row_count, local_total_seconds, remote_row_count,
-			remote_total_seconds
-		FROM saved_plan_items
-		WHERE plan_id = ?
-		ORDER BY target_issue ASC, target_adapter_family ASC, target_adapter_instance ASC, window_from_utc ASC, id ASC`, planID)
+			remote_total_seconds, execution_state, attempt_state, attempt_message, attempt_created_at
+		FROM effective_items
+		ORDER BY target_issue ASC, target_adapter_family ASC, target_adapter_instance ASC, window_from_utc ASC, id ASC`, planID, pendingCutoff(s.now()))
 	if err != nil {
 		return nil, err
 	}
@@ -2576,11 +2429,12 @@ func (s *Service) loadPlanItems(planID string) ([]PlanItem, error) {
 		var toUTC string
 		var payload string
 		var inspection string
+		var attemptState, attemptMessage, attemptCreatedAt sql.NullString
 		if err := rows.Scan(
 			&item.ID, &item.PlanID, &item.IssueKey, &item.PlanDirection, &item.TargetAdapterFamily, &item.TargetAdapterInstance,
 			&item.TargetIssue, &routeProfile, &fromUTC, &toUTC, &item.PlanStatus, &item.PlannedAction, &item.ComparisonStatus,
 			&item.ReasonCode, &item.ReasonDetail, &payload, &inspection, &item.DeliveryKey, &item.LocalRowCount, &item.LocalTotal,
-			&item.RemoteRowCount, &item.RemoteTotal,
+			&item.RemoteRowCount, &item.RemoteTotal, &item.ExecutionState, &attemptState, &attemptMessage, &attemptCreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2607,42 +2461,13 @@ func (s *Service) loadPlanItems(planID string) ([]PlanItem, error) {
 		if item.DeliveryKey == "" {
 			item.DeliveryKey = buildDeliveryKey(item)
 		}
-		attempts := attemptsByItem[item.ID]
-		if len(attempts) > 0 {
-			item.LatestAttempt = &attempts[len(attempts)-1]
-		}
-		item.ExecutionState = deriveExecutionState(attempts, s.now().UTC())
-		if item.ExecutionState == "" {
-			item.ExecutionState = "not_attempted"
+		if attemptState.Valid {
+			createdAt, _ := time.Parse(time.RFC3339, attemptCreatedAt.String)
+			item.LatestAttempt = &DeliveryAttempt{State: attemptState.String, Message: attemptMessage.String, CreatedAt: createdAt}
 		}
 		items = append(items, item)
 	}
 	return items, rows.Err()
-}
-
-func (s *Service) loadDeliveryAttempts(planID string) (map[string][]DeliveryAttempt, error) {
-	rows, err := s.store.DB().Query(`
-		SELECT plan_item_id, attempt_state, message, created_at
-		FROM delivery_attempts
-		WHERE plan_id = ?
-		ORDER BY created_at ASC, CASE WHEN attempt_state = 'pending' THEN 0 ELSE 1 END, rowid ASC`, planID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	attempts := map[string][]DeliveryAttempt{}
-	for rows.Next() {
-		var itemID string
-		var attempt DeliveryAttempt
-		var createdAt string
-		if err := rows.Scan(&itemID, &attempt.State, &attempt.Message, &createdAt); err != nil {
-			return nil, err
-		}
-		attempt.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
-		attempts[itemID] = append(attempts[itemID], attempt)
-	}
-	return attempts, rows.Err()
 }
 
 func (s *Service) loadPlanFindings(planID string) ([]PlanFinding, error) {
@@ -2983,67 +2808,37 @@ func insertDeliveryAttempt(ctx context.Context, execer deliveryAttemptExecer, pl
 }
 
 func (s *Service) recordPendingGroup(ctx context.Context, items []PlanItem) error {
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	statement, err := tx.PrepareContext(ctx, `INSERT INTO delivery_attempts(id, plan_id, plan_item_id, attempt_state, message, created_at) VALUES(?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	defer statement.Close()
-	for _, item := range items {
-		message := "push delivery started"
-		if item.PlanDirection == "" || item.PlanDirection == "pull" {
-			message = "pull merge started"
+	return s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		now := s.now()
+		for _, item := range items {
+			var state string
+			err := conn.QueryRowContext(ctx, `WITH selected_plans AS (SELECT id FROM saved_plans WHERE id = ?)`+
+				effectivePlanItems+` SELECT execution_state FROM effective_items WHERE id = ? AND plan_status = 'ready'`,
+				item.PlanID, pendingCutoff(now), item.ID).Scan(&state)
+			if err != nil {
+				return err
+			}
+			if state != item.ExecutionState {
+				return fmt.Errorf("%w: saved plan scope %s changed; review the plan again", ErrPrecondition, planItemScopeLabel(item))
+			}
 		}
-		if _, err := statement.ExecContext(ctx, uuid.NewString(), item.PlanID, item.ID, "pending", message, sqlitestore.RFC3339UTC(s.now().UTC())); err != nil {
-			_ = tx.Rollback()
+
+		statement, err := conn.PrepareContext(ctx, `INSERT INTO delivery_attempts(id, plan_id, plan_item_id, attempt_state, message, created_at) VALUES(?, ?, ?, ?, ?, ?)`)
+		if err != nil {
 			return err
 		}
-	}
-	return tx.Commit()
-}
-
-func deriveExecutionState(attempts []DeliveryAttempt, now time.Time) string {
-	if len(attempts) == 0 {
-		return "not_attempted"
-	}
-
-	for _, attempt := range attempts {
-		if attempt.State == "succeeded" {
-			return "succeeded"
+		defer statement.Close()
+		for _, item := range items {
+			message := "push delivery started"
+			if item.PlanDirection == "" || item.PlanDirection == "pull" {
+				message = "pull merge started"
+			}
+			if _, err := statement.ExecContext(ctx, uuid.NewString(), item.PlanID, item.ID, "pending", message, sqlitestore.RFC3339UTC(now)); err != nil {
+				return err
+			}
 		}
-	}
-
-	latest := attempts[len(attempts)-1]
-	if latest.State == "pending" {
-		if state, ok := latestTerminalState(attempts, latest.CreatedAt); ok {
-			return state
-		}
-		if now.Sub(latest.CreatedAt) < 15*time.Minute {
-			return "pending"
-		}
-		return "uncertain"
-	}
-	if latest.State == "failed" || latest.State == "uncertain" {
-		return latest.State
-	}
-	return "not_attempted"
-}
-
-func latestTerminalState(attempts []DeliveryAttempt, notBefore time.Time) (string, bool) {
-	for i := len(attempts) - 1; i >= 0; i-- {
-		attempt := attempts[i]
-		if attempt.CreatedAt.Before(notBefore) {
-			return "", false
-		}
-		if attempt.State == "failed" || attempt.State == "uncertain" {
-			return attempt.State, true
-		}
-	}
-	return "", false
+		return nil
+	})
 }
 
 func newPlanItem(plan Plan, issueKey string, payload []model.Row) PlanItem {

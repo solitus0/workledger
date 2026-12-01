@@ -199,6 +199,7 @@ type interactionState struct {
 	form              *formState
 	planForm          *planFormState
 	planOperation     *planOperationState
+	planConfirmation  *reconcile.ExecutionReview
 	presetForm        *presetFormState
 	issueForm         *issueFormState
 	epicAssignment    *epicAssignmentState

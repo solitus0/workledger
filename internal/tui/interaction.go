@@ -32,6 +32,7 @@ func (m model) updateOverlay(key string) (tea.Model, tea.Cmd) {
 		m.deleteSelection = nil
 		m.restoreSelection = nil
 		m.presetDelete = nil
+		m.planConfirmation = nil
 		if m.conflict != nil {
 			m.conflict = nil
 		}

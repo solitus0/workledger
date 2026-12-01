@@ -23,8 +23,13 @@ type pushExecutionSummary struct {
 }
 
 type pushExecutionGroup struct {
-	key   string
-	items []PlanItem
+	key       string
+	items     []PlanItem
+	fullItems []PlanItem
+}
+
+func (group pushExecutionGroup) verifyOnly() bool {
+	return len(group.items) < len(group.fullItems)
 }
 
 type pushGroupResult struct {
@@ -50,17 +55,6 @@ type groupedPushOutcomeDetails struct {
 	warnings           []string
 }
 
-func splitPlanExecutionItems(items []PlanItem) (pullItems []PlanItem, pushItems []PlanItem) {
-	for _, item := range items {
-		if item.PlanDirection == "push" {
-			pushItems = append(pushItems, item)
-			continue
-		}
-		pullItems = append(pullItems, item)
-	}
-	return pullItems, pushItems
-}
-
 func totalApplyWorkUnits(items []PlanItem) int {
 	total := 0
 	for _, item := range items {
@@ -82,16 +76,6 @@ func applyWorkUnits(item PlanItem) int {
 	}
 }
 
-func allReadyPushExecutionItems(items []PlanItem) []PlanItem {
-	ready := make([]PlanItem, 0)
-	for _, item := range items {
-		if item.PlanDirection == "push" && item.PlanStatus == "ready" {
-			ready = append(ready, item)
-		}
-	}
-	return ready
-}
-
 func planItemScopeLabel(item PlanItem) string {
 	if item.TargetIssue != "" {
 		return item.TargetIssue
@@ -99,20 +83,12 @@ func planItemScopeLabel(item PlanItem) string {
 	return item.IssueKey
 }
 
-func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.EffectiveConfig, retryScope string, items []PlanItem, allReadyItems []PlanItem, initialScopeDone, initialWorkDone, scopeTotal, workTotal int, opts ApplyOptions) (pushExecutionSummary, error) {
+func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.EffectiveConfig, retryScope string, groups []pushExecutionGroup, initialScopeDone, initialWorkDone, scopeTotal, workTotal int, opts ApplyOptions) (pushExecutionSummary, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	selectedGroups := groupPushExecutionItems(items)
-	allReadyGroups := groupPushExecutionItems(allReadyItems)
-	fullGroupByKey := make(map[string][]PlanItem, len(allReadyGroups))
-	for _, group := range allReadyGroups {
-		fullGroupByKey[group.key] = group.items
-	}
-
-	groups := selectedGroups
 	sourceErrors := make(map[string]error, len(groups))
 	for _, group := range groups {
-		sourceErrors[group.key] = s.validatePushSources(ctx, fullGroupByKey[group.key])
+		sourceErrors[group.key] = s.validatePushSources(ctx, group.fullItems)
 	}
 	// Dispatch independent adapters before workers can wait on shared Clockify preparation.
 	sort.SliceStable(groups, func(i, j int) bool {
@@ -135,8 +111,8 @@ func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.Effecti
 				if err := itemCtx.Err(); err != nil {
 					continue
 				}
-				if len(group.items) < len(fullGroupByKey[group.key]) {
-					outcomes, err := s.resolvePartialPushRetryGroup(itemCtx, cfg, group.items, fullGroupByKey[group.key])
+				if group.verifyOnly() {
+					outcomes, err := s.resolvePartialPushRetryGroup(itemCtx, cfg, group.items, group.fullItems)
 					if err != nil {
 						outcomes = preparationFailureOutcomes(group.items, err, retryScope)
 					}
@@ -166,7 +142,7 @@ func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.Effecti
 					results <- pushGroupResult{outcomes: preparationFailureOutcomes(group.items, err, retryScope)}
 					continue
 				}
-				if err := s.validatePushSources(itemCtx, fullGroupByKey[group.key]); err != nil {
+				if err := s.validatePushSources(itemCtx, group.fullItems); err != nil {
 					results <- pushGroupResult{outcomes: preparationFailureOutcomes(group.items, err, retryScope)}
 					continue
 				}
@@ -190,7 +166,7 @@ func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.Effecti
 					}
 					itemCtx = withClockifyDeps(itemCtx, deps)
 				}
-				if err := s.validatePushSources(itemCtx, fullGroupByKey[group.key]); err != nil {
+				if err := s.validatePushSources(itemCtx, group.fullItems); err != nil {
 					results <- pushGroupResult{outcomes: preparationFailureOutcomes(group.items, err, retryScope)}
 					continue
 				}

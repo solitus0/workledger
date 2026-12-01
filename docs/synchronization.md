@@ -68,6 +68,6 @@ The [CLI reference](cli.md#output-and-exit-codes) explains failure and partial-s
 
 ## In the TUI
 
-Press `3` for Plans. Browse plans for the selected day or week, press Enter to review a saved plan, and use `?` to discover available actions. A new plan explicitly chooses Push or Pull, dates, target, and any applicable route profile. Review the effective scope before confirming execution.
+Press `3` for Plans. Browse plans for the selected day or week, press Enter to review a saved plan, and use `?` to discover available actions. A new plan explicitly chooses Push or Pull, dates, target, and any applicable route profile. Review the effective scope before confirming execution. When only part of a shared push target is eligible, execution verifies the remote worklogs for that target. The Apply dialog excludes those scopes from its create and delete counts.
 
 Plan review opens saved local data without contacting a tracker. Creation and execution show their progress and results, including partial failures. See [Plans controls](keybindings.md#plans).

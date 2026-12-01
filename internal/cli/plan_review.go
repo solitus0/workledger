@@ -11,41 +11,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func (a *app) checkPlanExecution(cmd *cobra.Command, service *reconcile.Service, id, confirm, selectedState string) error {
+func (a *app) checkPlanExecution(cmd *cobra.Command, review reconcile.ExecutionReview, confirm string) error {
 	mode := a.outputMode(cmd)
-	plan, err := service.LoadPlan(id)
-	if errors.Is(err, reconcile.ErrPlanNotFound) {
-		return a.fail(mode, 4, "not_found", "saved plan not found", nil)
-	}
-	if err != nil {
-		return err
-	}
 	offline, _ := cmd.Flags().GetBool("offline")
-	if confirm != "" && confirm != plan.ID {
+	if confirm != "" && confirm != review.PlanID {
 		return a.fail(mode, 2, "validation_error", "--confirm must equal the requested plan ID", nil)
 	}
-	type scopeKey struct{ adapter, instance, issue string }
-	keyFor := func(item reconcile.PlanItem) scopeKey {
-		return scopeKey{item.TargetAdapterFamily, item.TargetAdapterInstance, item.TargetIssue}
+	if offline && review.RemoteScopeCount != 0 {
+		return a.fail(mode, 5, "offline", "the selected scopes require a tracker connection", nil)
 	}
-	excluded := make(map[scopeKey]bool)
-	for _, item := range plan.Items {
-		if item.PlanDirection == "push" && item.PlanStatus == "ready" && item.ExecutionState != selectedState {
-			excluded[keyFor(item)] = true
-		}
-	}
-	var destructive []reconcile.PlanItem
-	for _, item := range plan.Items {
-		if item.PlanDirection != "push" || item.PlanStatus != "ready" || item.ExecutionState != selectedState {
-			continue
-		}
-		if offline {
-			return a.fail(mode, 5, "offline", "the selected scopes require a tracker connection", nil)
-		}
-		if !excluded[keyFor(item)] && (item.PlannedAction == "replace" || item.PlannedAction == "delete") {
-			destructive = append(destructive, item)
-		}
-	}
+	destructive := review.RemoteCleanup
 	for _, item := range destructive {
 		if item.InspectionSummary.DeleteRowCount > 0 && len(item.InspectionSummary.DeleteRows) == 0 {
 			return a.reportDiagnostic(mode, commandDiagnostic{Code: "plan_review_outdated", ExitCode: 5,
@@ -54,11 +29,11 @@ func (a *app) checkPlanExecution(cmd *cobra.Command, service *reconcile.Service,
 		}
 	}
 	if len(destructive) != 0 {
-		if confirm != plan.ID {
+		if confirm != review.PlanID {
 			return a.reportDiagnostic(mode, commandDiagnostic{
 				Code: "confirmation_required", ExitCode: 2,
-				Message: fmt.Sprintf("%d remote scopes may delete worklogs. Review the saved changes and supply --confirm %s", len(destructive), plan.ID),
-				Run:     "workledger plan show " + plan.ID,
+				Message: fmt.Sprintf("%d remote scopes may delete worklogs. Review the saved changes and supply --confirm %s", len(destructive), review.PlanID),
+				Run:     "workledger plan show " + review.PlanID,
 			})
 		}
 		if mode != "json" {
@@ -81,8 +56,13 @@ func renderReviewedDeletions(w io.Writer, location *time.Location, items []recon
 	return renderTable(w, []string{"DELETE FROM", "ISSUE", "START", "SECONDS", "DESCRIPTION"}, rows)
 }
 
-func (a *app) applyOptions(mode string, reporter progress.Reporter) reconcile.ApplyOptions {
-	options := reconcile.ApplyOptions{Reporter: reporter}
+func (a *app) applyOptions(cmd *cobra.Command, mode, confirm string, reporter progress.Reporter) reconcile.ApplyOptions {
+	options := reconcile.ApplyOptions{
+		Reporter: reporter,
+		OnReview: func(review reconcile.ExecutionReview) error {
+			return a.checkPlanExecution(cmd, review, confirm)
+		},
+	}
 	if mode == "plain" {
 		options.OnScope = func(scope reconcile.ApplyScopeResult) error {
 			if scope.ExecutionState != "succeeded" {
@@ -97,6 +77,10 @@ func (a *app) applyOptions(mode string, reporter progress.Reporter) reconcile.Ap
 func (a *app) completePlanExecution(mode string, result reconcile.ApplyResult, err error) error {
 	if err == nil {
 		return a.renderPlanExecutionResult(mode, result)
+	}
+	var exit exitError
+	if errors.As(err, &exit) {
+		return err
 	}
 	diagnostic, handled := a.contextDiagnostic(err)
 	if !handled {

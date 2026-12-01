@@ -320,18 +320,20 @@ func (m model) overlayContent() (overlayCopy, string) {
 		body = fmt.Sprintf("Direction  %s\nWindow     %s\nTarget     %s%s\n\nThis operation reads remote worklogs. It does not apply changes.", m.planForm.direction, m.planFormWindowLabel(), m.planFormTargetLabel(), profile)
 	case applyPlanOverlay:
 		title, color = "Apply saved plan?", m.colors.Warning
-		creates, deletes, complete := m.planMutationCounts()
-		createText, deleteText := fmt.Sprint(creates), fmt.Sprint(deletes)
-		if !complete {
+		review := m.displayedPlanReview("not_attempted")
+		createText, deleteText := fmt.Sprint(review.CreateCount), fmt.Sprint(review.DeleteCount)
+		if !review.DiffComplete {
 			createText, deleteText = "-", "-"
 		}
-		body = fmt.Sprintf("Plan       %s\nDirection  %s\nScopes     %d\nCreates    %s\nDeletes    %s\n\n%s", m.plan.ID, m.plan.Direction, m.planExecutableCount("not_attempted"), createText, deleteText, m.planApplyImpact())
+		body = fmt.Sprintf("Plan       %s\nDirection  %s\nScopes     %d\nCreates    %s\nDeletes    %s\n\n%s", review.PlanID, review.Direction, review.ScopeCount, createText, deleteText, planApplyImpact(review))
 	case retryFailedPlanOverlay:
 		title, color = "Retry failed plan scopes?", m.colors.Warning
-		body = fmt.Sprintf("Plan    %s\nScopes  %d\n\nThe saved scope and payload will be reused.", m.plan.ID, m.planExecutableCount("failed"))
+		review := m.displayedPlanReview("failed")
+		body = fmt.Sprintf("Plan    %s\nScopes  %d\n\nThe saved scope and payload will be reused.", review.PlanID, review.ScopeCount)
 	case retryUncertainPlanOverlay:
 		title, color = "Reconcile uncertain outcomes?", m.colors.Warning
-		body = fmt.Sprintf("Plan    %s\nScopes  %d\n\nA prior remote mutation may already have succeeded. Current remote state will be checked before retrying.", m.plan.ID, m.planExecutableCount("uncertain"))
+		review := m.displayedPlanReview("uncertain")
+		body = fmt.Sprintf("Plan    %s\nScopes  %d\n\nA prior remote mutation may already have succeeded. Current remote state will be checked before retrying.", review.PlanID, review.ScopeCount)
 	}
 	return overlayCopy{title: title, body: body}, color
 }

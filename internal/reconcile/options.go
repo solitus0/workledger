@@ -10,8 +10,10 @@ type PlanOptions struct {
 }
 
 type ApplyOptions struct {
-	Reporter progress.Reporter
-	OnScope  func(ApplyScopeResult) error
+	Reporter    progress.Reporter
+	ReviewToken string
+	OnReview    func(ExecutionReview) error
+	OnScope     func(ApplyScopeResult) error
 }
 
 func resolvePlanOptions(options []PlanOptions) PlanOptions {

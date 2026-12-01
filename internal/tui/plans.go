@@ -323,22 +323,28 @@ func (m model) updatePlans(key string) (tea.Model, tea.Cmd) {
 		case "r":
 			return m, m.startSelectedPlanLoad()
 		case "A":
-			if m.planExecutableCount("not_attempted") == 0 {
+			review := m.plan.ReviewExecution("not_attempted")
+			if review.ScopeCount == 0 {
 				m.setNotice(noticeInfo, "this plan has no unapplied ready scopes")
 				return m, nil
 			}
+			m.planConfirmation = &review
 			m.overlay = applyPlanOverlay
 		case "f":
-			if m.planExecutableCount("failed") == 0 {
+			review := m.plan.ReviewExecution("failed")
+			if review.ScopeCount == 0 {
 				m.setNotice(noticeInfo, "this plan has no failed ready scopes")
 				return m, nil
 			}
+			m.planConfirmation = &review
 			m.overlay = retryFailedPlanOverlay
 		case "u":
-			if m.planExecutableCount("uncertain") == 0 {
+			review := m.plan.ReviewExecution("uncertain")
+			if review.ScopeCount == 0 {
 				m.setNotice(noticeInfo, "this plan has no uncertain ready scopes")
 				return m, nil
 			}
+			m.planConfirmation = &review
 			m.overlay = retryUncertainPlanOverlay
 		}
 		return m, nil
@@ -401,12 +407,15 @@ func (m model) updatePlans(key string) (tea.Model, tea.Cmd) {
 func (m *model) startPlanOperation(kind, retryScope string) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	progressCh := make(chan progress.Event, 32)
-	planID := ""
-	if m.plan != nil {
+	planID, token := "", ""
+	if m.planConfirmation != nil {
+		planID, token = m.planConfirmation.PlanID, m.planConfirmation.Token
+	} else if m.plan != nil {
 		planID = m.plan.ID
 	}
 	m.planOperation = &planOperationState{kind: kind, planID: planID, cancel: cancel}
-	operation := m.planOperationCmd(ctx, kind, retryScope, progressCh)
+	operation := m.planOperationCmd(ctx, kind, retryScope, planID, token, progressCh)
+	m.planConfirmation = nil
 	summary := planID
 	if kind == "plan.reconcile" && m.planForm != nil {
 		summary = m.planForm.direction + " · " + m.planFormWindowLabel()
@@ -414,12 +423,8 @@ func (m *model) startPlanOperation(kind, retryScope string) tea.Cmd {
 	return tea.Batch(m.beginActivity(kind, summary, operation), waitPlanProgressCmd(progressCh))
 }
 
-func (m model) planOperationCmd(ctx context.Context, kind, retryScope string, progressCh chan progress.Event) tea.Cmd {
+func (m model) planOperationCmd(ctx context.Context, kind, retryScope, planID, token string, progressCh chan progress.Event) tea.Cmd {
 	service, cfg := m.workspace.plans, m.workspace.cfg
-	planID := ""
-	if m.plan != nil {
-		planID = m.plan.ID
-	}
 	var request reconcile.ReconcileRequest
 	if m.planForm != nil {
 		request = m.planReconcileRequest()
@@ -432,10 +437,10 @@ func (m model) planOperationCmd(ctx context.Context, kind, retryScope string, pr
 			result, err := service.Reconcile(ctx, cfg, request, reconcile.PlanOptions{Reporter: reporter})
 			return planOperationResultMsg{kind: kind, reconcile: result, err: err}
 		case "plan.apply":
-			result, err := service.ApplyPlan(ctx, cfg, planID, reconcile.ApplyOptions{Reporter: reporter})
+			result, err := service.ApplyPlan(ctx, cfg, planID, reconcile.ApplyOptions{Reporter: reporter, ReviewToken: token})
 			return planOperationResultMsg{kind: kind, planID: planID, apply: result, err: err}
 		default:
-			result, err := service.RetryPlan(ctx, cfg, planID, retryScope, reconcile.ApplyOptions{Reporter: reporter})
+			result, err := service.RetryPlan(ctx, cfg, planID, retryScope, reconcile.ApplyOptions{Reporter: reporter, ReviewToken: token})
 			return planOperationResultMsg{kind: kind, planID: planID, apply: result, err: err}
 		}
 	}
@@ -510,14 +515,18 @@ func (m model) planFormProfileLabel() string {
 	return "automatic"
 }
 
-func (m model) planApplyImpact() string {
-	if m.plan == nil {
-		return ""
-	}
-	if m.plan.Direction == "pull" {
+func planApplyImpact(review reconcile.ExecutionReview) string {
+	if review.Direction == "pull" {
 		return "Local rows may be replaced. Removed rows will be archived to Trash."
 	}
-	return "Remote worklogs may be created or deleted."
+	if review.VerifyOnlyCount == review.ScopeCount && review.ScopeCount > 0 {
+		return "This operation verifies the remote worklogs in the selected shared scopes."
+	}
+	impact := "Remote worklogs may be created or deleted."
+	if review.VerifyOnlyCount > 0 {
+		impact += " Some shared scopes will only be verified."
+	}
+	return impact
 }
 
 func (m model) selectedPlanEntry() *reconcile.ListEntry {
@@ -556,31 +565,17 @@ func (m model) planExecutableCount(state string) int {
 	if m.plan == nil {
 		return 0
 	}
-	count := 0
-	for _, item := range m.plan.Items {
-		if item.PlanStatus == "ready" && item.ExecutionState == state {
-			count++
-		}
-	}
-	return count
+	return m.plan.ReviewExecution(state).ScopeCount
 }
 
-func (m model) planMutationCounts() (creates, deletes int, complete bool) {
-	if m.plan == nil {
-		return 0, 0, false
+func (m model) displayedPlanReview(state string) reconcile.ExecutionReview {
+	if m.planConfirmation != nil {
+		return *m.planConfirmation
 	}
-	complete = true
-	for _, item := range m.plan.Items {
-		if item.PlanStatus != "ready" || item.ExecutionState != "not_attempted" {
-			continue
-		}
-		if !item.HasDiffMetrics() {
-			complete = false
-		}
-		creates += item.InspectionSummary.CreateRowCount
-		deletes += item.InspectionSummary.DeleteRowCount
+	if m.plan != nil {
+		return m.plan.ReviewExecution(state)
 	}
-	return creates, deletes, complete
+	return reconcile.ExecutionReview{}
 }
 
 func (m *model) restorePlanSelection(id string) {

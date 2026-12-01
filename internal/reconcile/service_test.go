@@ -4402,3 +4402,28 @@ func TestConfirmedRemoteDeleteIsArchivedWhenFollowingDeleteFails(t *testing.T) {
 		t.Fatalf("lost confirmed deletion: result=%+v err=%v trash=%+v", result, err, archived)
 	}
 }
+
+func (s *Service) loadDeliveryAttempts(planID string) (map[string][]DeliveryAttempt, error) {
+	rows, err := s.store.DB().Query(`
+		SELECT plan_item_id, attempt_state, message, created_at
+		FROM delivery_attempts
+		WHERE plan_id = ?
+		ORDER BY created_at ASC, rowid ASC`, planID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	attempts := map[string][]DeliveryAttempt{}
+	for rows.Next() {
+		var itemID string
+		var attempt DeliveryAttempt
+		var createdAt string
+		if err := rows.Scan(&itemID, &attempt.State, &attempt.Message, &createdAt); err != nil {
+			return nil, err
+		}
+		attempt.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		attempts[itemID] = append(attempts[itemID], attempt)
+	}
+	return attempts, rows.Err()
+}

@@ -637,7 +637,7 @@ Placement rule:
 - [ ] NFR-466a: Legacy terminal saved-plan item results without attempt history shall migrate to deterministic, provenance-labelled attempt rows using their saved result state and timestamp; malformed or contradictory legacy lifecycle data shall fail migration atomically.
 - [ ] NFR-467: Attempt states shall be `pending`, `succeeded`, `failed`, and `uncertain`.
 - [ ] NFR-468: Derived execution states shall be `not_attempted`, `pending`, `succeeded`, `failed`, and `uncertain`.
-- [ ] NFR-469: A succeeded item shall be terminal.
+- [ ] NFR-469: A succeeded item shall be terminal. Otherwise, plan listing, review, and execution shall use the latest attempt, using append order for attempts recorded in the same second.
 - [ ] NFR-469a: A saved plan's execution state shall be derived from the effective execution states of items whose `plan_status` is `ready`, without persisting a second mutable aggregate.
 - [ ] NFR-469b: Derived plan execution states shall be `not_applicable`, `ready`, `pending`, `partially_applied`, `failed`, `uncertain`, and `succeeded`.
 - [ ] NFR-469c: A saved plan shall be `succeeded` only when every actionable item has terminally succeeded; skipped items shall not prevent success.
@@ -645,7 +645,7 @@ Placement rule:
 - [ ] NFR-469e: Open plan items shall be actionable items whose effective execution state is not `succeeded`.
 - [ ] NFR-470: A succeeded item shall not be retried.
 - [ ] NFR-471: Plain `plan apply` shall never start a new execution for an item whose effective state is `pending`, `failed`, or `uncertain`.
-- [ ] NFR-472: Before local merge or remote delete/create, execution shall reserve the execution locally.
+- [ ] NFR-472: Before local merge or remote delete/create, execution shall reserve the selected scope locally and verify its current execution state in the same transaction.
 - [ ] NFR-473: Before local merge or remote delete/create, execution shall persist an attempt row with `pending`.
 - [ ] NFR-474: After confirmed success, execution shall mark the attempt `succeeded` and persist resulting execution metadata.
 - [ ] NFR-475: After confirmed failure, execution shall mark the attempt `failed`.

@@ -2704,14 +2704,11 @@ func (a *app) newPlanApplyCommand() *cobra.Command {
 
 			planID := args[0]
 			service := reconcile.NewService(store)
-			if err := a.checkPlanExecution(cmd, service, planID, confirm, "not_attempted"); err != nil {
-				return err
-			}
 			reporter, err := a.progressReporter(progressMode)
 			if err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
 			}
-			result, err := service.ApplyPlan(cmd.Context(), effective, planID, a.applyOptions(mode, reporter))
+			result, err := service.ApplyPlan(cmd.Context(), effective, planID, a.applyOptions(cmd, mode, confirm, reporter))
 			return a.completePlanExecution(mode, result, err)
 		},
 	}
@@ -2743,15 +2740,12 @@ func (a *app) newPlanRetryCommand() *cobra.Command {
 
 			planID := args[0]
 			service := reconcile.NewService(store)
-			if err := a.checkPlanExecution(cmd, service, planID, confirm, only); err != nil {
-				return err
-			}
 
 			reporter, err := a.progressReporter(progressMode)
 			if err != nil {
 				return a.fail(mode, 2, "validation_error", err.Error(), nil)
 			}
-			result, err := service.RetryPlan(cmd.Context(), effective, planID, only, a.applyOptions(mode, reporter))
+			result, err := service.RetryPlan(cmd.Context(), effective, planID, only, a.applyOptions(cmd, mode, confirm, reporter))
 			return a.completePlanExecution(mode, result, err)
 		},
 	}
