@@ -50,7 +50,7 @@ func (s *Service) normalizePullPlan(ctx context.Context, plan *Plan) error {
 		}
 		item.Payload = sortRows(payload)
 		if item.PlanStatus != "invalid" {
-			local, err := s.listLocalScope(item.IssueKey, item.WindowFromUTC, item.WindowToUTC)
+			local, err := s.listLocalScope(ctx, item.IssueKey, item.WindowFromUTC, item.WindowToUTC)
 			if err != nil {
 				return err
 			}

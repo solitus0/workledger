@@ -13,8 +13,6 @@ import (
 )
 
 const (
-	pullTrashReasonCode   = "pull_merge_removed_local"
-	pullTrashReasonDetail = "Removed from local ledger during pull plan apply"
 	pushTrashReasonCode   = "push_cleanup_deleted_remote"
 	pushTrashReasonDetail = "Deleted from remote target during push plan apply cleanup"
 )
@@ -31,45 +29,6 @@ type pushApplyResult struct {
 	trashArchivedCount int
 	deletedRows        []model.Row
 	warnings           []string
-}
-
-func (s *Service) buildPullMergeExecution(item PlanItem) (preserved []worklogs.LocalWorklog, removed []worklogs.LocalWorklog, inserted []worklogs.LocalWorklog, err error) {
-	localRows, err := s.listLocalScope(item.IssueKey, item.WindowFromUTC, item.WindowToUTC)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	localBuckets := make(map[string][]worklogs.LocalWorklog, len(localRows))
-	for _, row := range localRows {
-		key := pullRowKey(row.IssueKey, row.StartedAtUTC, row.DurationSeconds, row.Description)
-		localBuckets[key] = append(localBuckets[key], row)
-	}
-
-	for _, row := range item.Payload {
-		key := pullRowKey(row.IssueKey, row.StartedAtUTC, row.DurationSeconds, row.Description)
-		candidates := localBuckets[key]
-		if len(candidates) > 0 {
-			preserved = append(preserved, candidates[0])
-			localBuckets[key] = candidates[1:]
-			continue
-		}
-		inserted = append(inserted, worklogs.LocalWorklog{
-			IssueKey:        row.IssueKey,
-			StartedAtUTC:    row.StartedAtUTC.UTC(),
-			DurationSeconds: row.DurationSeconds,
-			Description:     row.Description,
-		})
-	}
-
-	for _, rows := range localBuckets {
-		removed = append(removed, rows...)
-	}
-
-	return preserved, removed, inserted, nil
-}
-
-func pullRowKey(issueKey string, startedAt time.Time, durationSeconds int, description string) string {
-	return fmt.Sprintf("%s\x00%s\x00%d\x00%s", issueKey, startedAt.UTC().Format(time.RFC3339), durationSeconds, description)
 }
 
 func (s *Service) archiveRemoteTrashRows(ctx context.Context, item PlanItem, rows []model.Row) (int, error) {
@@ -101,7 +60,7 @@ func (s *Service) archiveRemoteTrashRows(ctx context.Context, item PlanItem, row
 	if err != nil {
 		return 0, err
 	}
-	if _, err := worklogs.InsertTrashRowsTx(tx, inputs); err != nil {
+	if _, err := worklogs.InsertTrashRowsTx(ctx, tx, inputs); err != nil {
 		_ = tx.Rollback()
 		return 0, err
 	}

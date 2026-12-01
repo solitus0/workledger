@@ -383,7 +383,7 @@ func (s *Service) AddInImmediateTransaction(ctx context.Context, cfg config.Effe
 		return AddResult{}, ErrPlacementChanged
 	}
 
-	result.Records, err = s.insertNewWorklogs(ctx, conn, result.Records)
+	result.Records, err = insertNewWorklogs(ctx, conn, result.Records, s.now().UTC())
 	if err != nil {
 		return AddResult{}, err
 	}
@@ -654,7 +654,7 @@ func (s *Service) Delete(ctx context.Context, id string, expectedRevision int64)
 		return DeleteResult{}, err
 	}
 
-	trashIDs, err := archiveLocalUserDeletedTx(tx, []LocalWorklog{current}, deletedAt)
+	trashIDs, err := archiveLocalUserDeletedTx(ctx, tx, []LocalWorklog{current}, deletedAt)
 	if err != nil {
 		_ = tx.Rollback()
 		return DeleteResult{}, err
@@ -818,7 +818,7 @@ func matchesDeleteExpectations(items []LocalWorklog, expectedByID map[string]int
 }
 
 func archiveAndDeleteWorklogsTx(ctx context.Context, tx *sql.Tx, items []LocalWorklog, deletedAt time.Time) ([]DeleteMapping, error) {
-	trashIDs, err := archiveLocalUserDeletedTx(tx, items, deletedAt)
+	trashIDs, err := archiveLocalUserDeletedTx(ctx, tx, items, deletedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -845,7 +845,7 @@ func archiveAndDeleteWorklogsTx(ctx context.Context, tx *sql.Tx, items []LocalWo
 	return deleted, nil
 }
 
-func archiveLocalUserDeletedTx(tx *sql.Tx, items []LocalWorklog, deletedAt time.Time) ([]string, error) {
+func archiveLocalUserDeletedTx(ctx context.Context, tx *sql.Tx, items []LocalWorklog, deletedAt time.Time) ([]string, error) {
 	archive := make([]TrashArchiveInput, 0, len(items))
 	for index := range items {
 		item := &items[index]
@@ -857,7 +857,7 @@ func archiveLocalUserDeletedTx(tx *sql.Tx, items []LocalWorklog, deletedAt time.
 			ReasonDetail: "deleted by local operator", PlanDirection: "local",
 		})
 	}
-	return InsertTrashRowsTx(tx, archive)
+	return InsertTrashRowsTx(ctx, tx, archive)
 }
 
 type AddCandidateInput struct {

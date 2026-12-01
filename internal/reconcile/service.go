@@ -1306,7 +1306,7 @@ func stringSet(values []string) map[string]struct{} {
 	return items
 }
 
-func (s *Service) buildClockifyPullPlanFromRows(cfg config.EffectiveConfig, windowFrom, windowTo time.Time, rows []model.Row, invalidRows []model.InvalidRow) (Plan, error) {
+func (s *Service) buildClockifyPullPlanFromRows(ctx context.Context, cfg config.EffectiveConfig, windowFrom, windowTo time.Time, rows []model.Row, invalidRows []model.InvalidRow) (Plan, error) {
 	fingerprint, err := config.FingerprintEffective(cfg)
 	if err != nil {
 		return Plan{}, err
@@ -1345,7 +1345,7 @@ func (s *Service) buildClockifyPullPlanFromRows(cfg config.EffectiveConfig, wind
 	items := make([]PlanItem, 0, len(issues))
 	for _, issueKey := range issues {
 		remoteRows := sortRows(grouped[issueKey])
-		localRows, err := s.listLocalScope(issueKey, windowFrom, windowTo)
+		localRows, err := s.listLocalScope(ctx, issueKey, windowFrom, windowTo)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -1980,59 +1980,30 @@ func (s *Service) applyPushItem(ctx context.Context, cfg config.EffectiveConfig,
 }
 
 func (s *Service) applyPullItem(ctx context.Context, item PlanItem, appliedAt time.Time, message string) (int, error) {
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
+	desired := make([]worklogs.LocalWorklog, 0, len(item.Payload))
+	for _, row := range item.Payload {
+		desired = append(desired, worklogs.LocalWorklog{
+			IssueKey: row.IssueKey, StartedAtUTC: row.StartedAtUTC.UTC(),
+			DurationSeconds: row.DurationSeconds, Description: row.Description,
+		})
 	}
 
-	_, removed, inserted, err := s.buildPullMergeExecution(item)
-	if err != nil {
-		_ = tx.Rollback()
-		return 0, err
-	}
-
-	now := sqlitestore.RFC3339UTC(s.now().UTC())
-	if err := worklogs.ArchiveLocalTrashTx(tx, item.PlanID, item.ID, removed, s.now().UTC(), pullTrashReasonCode, pullTrashReasonDetail); err != nil {
-		_ = tx.Rollback()
-		return 0, err
-	}
-	if err := worklogs.DeleteActiveWorklogsTx(ctx, tx, removed); err != nil {
-		_ = tx.Rollback()
-		return 0, err
-	}
-
-	var insertStatement *sql.Stmt
-	if len(inserted) > 0 {
-		insertStatement, err = tx.PrepareContext(ctx, `INSERT INTO worklogs(id, issue_key, started_at_utc, duration_seconds, description, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)`)
+	var archived int
+	err := s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		var err error
+		archived, err = worklogs.MergePullScope(ctx, conn, worklogs.PullScope{
+			IssueKey: item.IssueKey, From: item.WindowFromUTC, To: item.WindowToUTC,
+			PlanID: item.PlanID, PlanItemID: item.ID,
+		}, desired, appliedAt)
 		if err != nil {
-			_ = tx.Rollback()
-			return 0, err
+			return err
 		}
-		defer insertStatement.Close()
-	}
-	for _, row := range inserted {
-		if _, err := insertStatement.ExecContext(ctx,
-			uuid.NewString(),
-			row.IssueKey,
-			sqlitestore.RFC3339UTC(row.StartedAtUTC),
-			row.DurationSeconds,
-			row.Description,
-			now,
-			now,
-		); err != nil {
-			_ = tx.Rollback()
-			return 0, err
-		}
-	}
-	if err := insertDeliveryAttempt(ctx, tx, item.PlanID, item.ID, "succeeded", message, appliedAt); err != nil {
-		_ = tx.Rollback()
+		return insertDeliveryAttempt(ctx, conn, item.PlanID, item.ID, "succeeded", message, appliedAt)
+	})
+	if err != nil {
 		return 0, err
 	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return len(removed), nil
+	return archived, nil
 }
 
 func (s *Service) reconcileUncertainPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem) (string, string, error) {
@@ -2496,27 +2467,8 @@ func (s *Service) loadPlanFindings(planID string) ([]PlanFinding, error) {
 	return items, rows.Err()
 }
 
-func (s *Service) listLocalScope(issueKey string, windowFrom, windowTo time.Time) ([]worklogs.LocalWorklog, error) {
-	rows, err := s.store.DB().Query(
-		`SELECT id, issue_key, started_at_utc, duration_seconds, description, revision, metadata_json FROM worklogs WHERE issue_key = ? AND started_at_utc >= ? AND started_at_utc <= ? ORDER BY started_at_utc ASC, id ASC`,
-		issueKey,
-		sqlitestore.RFC3339UTC(windowFrom.UTC()),
-		sqlitestore.RFC3339UTC(windowTo.UTC()),
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	items := make([]worklogs.LocalWorklog, 0)
-	for rows.Next() {
-		item, err := scanWorklog(rows)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
+func (s *Service) listLocalScope(ctx context.Context, issueKey string, windowFrom, windowTo time.Time) ([]worklogs.LocalWorklog, error) {
+	return worklogs.ListPullScope(ctx, s.store.DB(), issueKey, windowFrom, windowTo)
 }
 
 func (s *Service) listActiveWindow(windowFrom, windowTo time.Time) ([]worklogs.LocalWorklog, error) {

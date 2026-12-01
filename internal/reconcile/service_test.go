@@ -239,6 +239,9 @@ func TestApplyPlanClockifyRemoteOwnedOrphanArchivesTrash(t *testing.T) {
 func TestApplyPlanPullMergeArchivesRemovedLocalRowsAndPreservesIDs(t *testing.T) {
 	store := newTestStore(t)
 	defer store.Close()
+	store.DB().SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	seedWorklogRow(t, store, "row-1", "AAPP-1", "2026-05-01T08:00:00Z", 3600, "Keep me")
 	seedWorklogRow(t, store, "row-2", "AAPP-1", "2026-05-01T10:00:00Z", 1800, "Remove me")
 	const metadata = `{"codex":{"thread_ids":["local-thread"]}}`
@@ -290,7 +293,7 @@ func TestApplyPlanPullMergeArchivesRemovedLocalRowsAndPreservesIDs(t *testing.T)
 		t.Fatalf("insert plan: %v", err)
 	}
 
-	result, err := service.ApplyPlan(context.Background(), cfg, plan.ID)
+	result, err := service.ApplyPlan(ctx, cfg, plan.ID)
 	if err != nil {
 		t.Fatalf("ApplyPlan failed: %v", err)
 	}
@@ -315,7 +318,7 @@ func TestApplyPlanPullMergeArchivesRemovedLocalRowsAndPreservesIDs(t *testing.T)
 		t.Fatalf("unexpected pull attempt history %#v", attempts[plan.Items[0].ID])
 	}
 
-	scopeRows, err := service.listLocalScope("AAPP-1", mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"))
+	scopeRows, err := service.listLocalScope(context.Background(), "AAPP-1", mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"))
 	if err != nil {
 		t.Fatalf("list local scope: %v", err)
 	}
@@ -344,8 +347,43 @@ func TestApplyPlanPullMergeArchivesRemovedLocalRowsAndPreservesIDs(t *testing.T)
 		t.Fatalf("expected one trash row, got %#v", records)
 	}
 	record := records[0]
-	if record.StorageScope != worklogs.TrashScopeLocal || record.SourceWorklogID == nil || *record.SourceWorklogID != "row-2" || record.ReasonCode != pullTrashReasonCode || record.Metadata != metadata {
+	if record.StorageScope != worklogs.TrashScopeLocal || record.SourceWorklogID == nil || *record.SourceWorklogID != "row-2" || record.ReasonCode != "pull_merge_removed_local" || record.Metadata != metadata {
 		t.Fatalf("unexpected pull trash record %#v", record)
+	}
+	originalTimestamp := mustTime("2026-05-01T10:00:00Z")
+	if record.SourceCreatedAt == nil || !record.SourceCreatedAt.Equal(originalTimestamp) ||
+		record.SourceUpdatedAt == nil || !record.SourceUpdatedAt.Equal(originalTimestamp) {
+		t.Fatalf("pull archive lost source timestamps: %#v", record)
+	}
+}
+
+func TestPullMergeRollsBackWhenSuccessAttemptCannotBePersisted(t *testing.T) {
+	store := newTestStore(t)
+	defer store.Close()
+	seedWorklogRow(t, store, "original", "AAPP-1", "2026-05-01T08:00:00Z", 3600, "Original")
+	if _, err := store.DB().Exec(`CREATE TRIGGER reject_success_attempt BEFORE INSERT ON delivery_attempts
+		WHEN NEW.attempt_state = 'succeeded' BEGIN SELECT RAISE(ABORT, 'injected attempt write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store)
+	item := PlanItem{
+		PlanID: "missing-plan", ID: "missing-item", IssueKey: "AAPP-1",
+		WindowFromUTC: mustTime("2026-05-01T00:00:00Z"),
+		WindowToUTC:   mustTime("2026-05-01T23:59:59Z"),
+		Payload:       []model.Row{{IssueKey: "AAPP-1", StartedAtUTC: mustTime("2026-05-01T10:00:00Z"), DurationSeconds: 1800, Description: "Replacement"}},
+	}
+	if _, err := service.applyPullItem(t.Context(), item, item.WindowToUTC, "merged"); err == nil || !strings.Contains(err.Error(), "injected attempt write failure") {
+		t.Fatalf("expected the injected attempt failure, got %v", err)
+	}
+	rows, err := service.listLocalScope(t.Context(), item.IssueKey, item.WindowFromUTC, item.WindowToUTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "original" {
+		t.Fatalf("failed merge changed active worklogs: %#v", rows)
+	}
+	if records := listTrashRecords(t, store); len(records) != 0 {
+		t.Fatalf("failed merge left trash: %#v", records)
 	}
 }
 

@@ -147,7 +147,7 @@ func (s *Service) buildJiraDataPullPlan(ctx context.Context, cfg config.Effectiv
 	items := make([]PlanItem, 0, len(issueKeys))
 	for _, issueKey := range issueKeys {
 		remoteRows := sortRows(grouped[issueKey])
-		localRows, err := s.listLocalScope(issueKey, windowFrom, windowTo)
+		localRows, err := s.listLocalScope(ctx, issueKey, windowFrom, windowTo)
 		if err != nil {
 			return Plan{}, err
 		}

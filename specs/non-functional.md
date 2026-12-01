@@ -421,7 +421,7 @@ Placement rule:
 - [ ] NFR-318d: Trash records inserted after a permanent-deletion transaction begins shall not join that transaction's selected membership.
 - [ ] NFR-319: Validation failures shall not produce partial writes.
 - [ ] NFR-320: Per-item plan apply or retry execution shall use explicit transaction boundaries for SQLite writes.
-- [ ] NFR-320a: Pull-apply trash inserts, removed active-row deletes, and new active-row inserts shall commit in one SQLite transaction per saved pull scope.
+- [ ] NFR-320a: Pull apply shall read the current worklogs after reserving the SQLite writer. Archival with original worklog metadata, active-row changes, and the successful attempt shall commit in one transaction per saved pull scope.
 - [ ] NFR-321: SQLite writes shall be serialized through one writer path.
 - [ ] NFR-321a: Commands that persist local SQLite state shall run one shared storage-writability preflight after config resolution and before opening a write transaction.
 - [ ] NFR-321b: `worklogs apply --dry` shall remain read-only and shall not require local storage writability.

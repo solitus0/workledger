@@ -561,16 +561,16 @@ func showTrashWithQueryer(ctx context.Context, queryer interface {
 	return record, err
 }
 
-func InsertTrashRowsTx(tx *sql.Tx, items []TrashArchiveInput) ([]string, error) {
+func InsertTrashRowsTx(ctx context.Context, tx worklogPreparer, items []TrashArchiveInput) ([]string, error) {
 	ids := make([]string, 0, len(items))
-	statement, err := tx.Prepare(`INSERT INTO trashed_worklogs(` + trashSelectColumns + `) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	statement, err := tx.PrepareContext(ctx, `INSERT INTO trashed_worklogs(`+trashSelectColumns+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return nil, err
 	}
 	defer statement.Close()
 	for _, item := range items {
 		id := uuid.NewString()
-		_, err := statement.Exec(
+		_, err := statement.ExecContext(ctx,
 			id,
 			item.StorageScope,
 			nullableString(item.SourceWorklogID),
@@ -845,52 +845,4 @@ func appendTrashScope(where, scope string, args *[]any) string {
 	}
 	*args = append(*args, scope)
 	return where + "storage_scope = ?"
-}
-
-func ArchiveLocalTrashTx(tx *sql.Tx, planID, planItemID string, rows []LocalWorklog, trashedAt time.Time, reasonCode, reasonDetail string) error {
-	records := make([]TrashArchiveInput, 0, len(rows))
-	for _, row := range rows {
-		records = append(records, TrashArchiveInput{
-			StorageScope:    TrashScopeLocal,
-			SourceWorklogID: row.ID,
-			SourceCreatedAt: &row.CreatedAt,
-			SourceUpdatedAt: &row.UpdatedAt,
-			SourceRevision:  &row.Revision,
-			IssueKey:        row.IssueKey,
-			StartedAtUTC:    row.StartedAtUTC,
-			DurationSeconds: row.DurationSeconds,
-			Description:     row.Description,
-			Metadata:        row.Metadata,
-			TrashedAt:       trashedAt,
-			ReasonCode:      reasonCode,
-			ReasonDetail:    reasonDetail,
-			PlanDirection:   "pull",
-			PlanID:          planID,
-			PlanItemID:      planItemID,
-		})
-	}
-	_, err := InsertTrashRowsTx(tx, records)
-	return err
-}
-
-func DeleteActiveWorklogsTx(ctx context.Context, tx *sql.Tx, rows []LocalWorklog) error {
-	statement, err := tx.PrepareContext(ctx, `DELETE FROM worklogs WHERE id = ? AND revision = ?`)
-	if err != nil {
-		return err
-	}
-	defer statement.Close()
-	for _, row := range rows {
-		result, err := statement.ExecContext(ctx, row.ID, row.Revision)
-		if err != nil {
-			return err
-		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if affected == 0 {
-			return fmt.Errorf("%w: worklog %s changed during pull apply", ErrConflict, row.ID)
-		}
-	}
-	return nil
 }

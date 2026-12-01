@@ -241,7 +241,7 @@ func (s *Service) Apply(ctx context.Context, cfg config.EffectiveConfig, payload
 		if err := validate(conn); err != nil {
 			return err
 		}
-		created, err := s.insertNewWorklogs(ctx, conn, candidates)
+		created, err := insertNewWorklogs(ctx, conn, candidates, s.now().UTC())
 		if err != nil {
 			return err
 		}

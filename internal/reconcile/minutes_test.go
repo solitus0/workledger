@@ -107,7 +107,7 @@ func TestPullRepairsMatchingLegacyTimingAndPreservesTrash(t *testing.T) {
 	service := NewService(store)
 	cfg := testClockifyConfig(false)
 	row := model.Row{IssueKey: "AAPP-1", StartedAtUTC: mustTime("2026-05-01T08:00:40Z"), DurationSeconds: 931, Description: "legacy"}
-	plan, err := service.buildClockifyPullPlanFromRows(cfg, mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"), []model.Row{row}, nil)
+	plan, err := service.buildClockifyPullPlanFromRows(t.Context(), cfg, mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"), []model.Row{row}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestPullMinuteCandidates(t *testing.T) {
 			store := newTestStore(t)
 			defer store.Close()
 			service := NewService(store)
-			plan, err := service.buildClockifyPullPlanFromRows(testClockifyConfig(false), from, to, tc.rows, nil)
+			plan, err := service.buildClockifyPullPlanFromRows(t.Context(), testClockifyConfig(false), from, to, tc.rows, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -175,7 +175,7 @@ func TestPullMinuteCandidates(t *testing.T) {
 				if _, err := service.ApplyPlan(context.Background(), testClockifyConfig(false), plan.ID); err != nil {
 					t.Fatal(err)
 				}
-				local, err := service.listLocalScope("AAPP-1", from, to)
+				local, err := service.listLocalScope(context.Background(), "AAPP-1", from, to)
 				if err != nil || len(local) != 1 || local[0].DurationSeconds%60 != 0 || local[0].StartedAtUTC.Second() != 0 {
 					t.Fatalf("import = %#v, %v", local, err)
 				}
@@ -197,7 +197,7 @@ func TestPullMinuteCollisionAcrossIssuesAndExistingLocal(t *testing.T) {
 		} else {
 			rows = append(rows, model.Row{IssueKey: "BAPP-1", StartedAtUTC: mustTime("2026-05-01T08:16:00Z"), DurationSeconds: 900, Description: "neighbor"})
 		}
-		plan, err := service.buildClockifyPullPlanFromRows(testClockifyConfig(false), mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"), rows, nil)
+		plan, err := service.buildClockifyPullPlanFromRows(t.Context(), testClockifyConfig(false), mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"), rows, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

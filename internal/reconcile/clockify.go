@@ -52,7 +52,7 @@ func (s *Service) buildClockifyPullPlan(ctx context.Context, cfg config.Effectiv
 
 	opts.Reporter.Event(progress.Event{Phase: "fetching", ScopeDone: 2, ScopeTotal: 2, Message: "fetched clockify entries and tags"})
 	valid, invalid := clockify.NormalizeEntries(entries, tagsByID)
-	plan, err := s.buildClockifyPullPlanFromRows(cfg, windowFrom, windowTo, valid, invalid)
+	plan, err := s.buildClockifyPullPlanFromRows(ctx, cfg, windowFrom, windowTo, valid, invalid)
 	if err != nil {
 		return Plan{}, err
 	}

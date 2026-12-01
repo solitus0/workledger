@@ -85,8 +85,7 @@ type worklogPreparer interface {
 	PrepareContext(context.Context, string) (*sql.Stmt, error)
 }
 
-func (s *Service) insertNewWorklogs(ctx context.Context, tx worklogPreparer, candidates []LocalWorklog) ([]LocalWorklog, error) {
-	now := s.now().UTC()
+func insertNewWorklogs(ctx context.Context, tx worklogPreparer, candidates []LocalWorklog, now time.Time) ([]LocalWorklog, error) {
 	created := make([]LocalWorklog, len(candidates))
 	for index, candidate := range candidates {
 		candidate.ID = uuid.NewString()

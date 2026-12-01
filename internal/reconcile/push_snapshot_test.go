@@ -185,7 +185,7 @@ func TestPullStillKeepsOverlappingUnassignedWork(t *testing.T) {
 	seedWorklogRow(t, store, "unassigned", "", "2026-05-01T09:00:00Z", 3600, "Same activity")
 	service := NewService(store)
 	cfg := testClockifyConfig(true)
-	plan, err := service.buildClockifyPullPlanFromRows(cfg, mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"), []model.Row{{IssueKey: "AAPP-1", StartedAtUTC: mustTime("2026-05-01T09:00:00Z"), DurationSeconds: 3600, Description: "Same activity"}}, nil)
+	plan, err := service.buildClockifyPullPlanFromRows(t.Context(), cfg, mustTime("2026-05-01T00:00:00Z"), mustTime("2026-05-01T23:59:59Z"), []model.Row{{IssueKey: "AAPP-1", StartedAtUTC: mustTime("2026-05-01T09:00:00Z"), DurationSeconds: 3600, Description: "Same activity"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
