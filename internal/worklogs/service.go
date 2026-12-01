@@ -1541,52 +1541,20 @@ func placementMatches(records []LocalWorklog, expected []PlacementExpectation) b
 }
 
 func buildAddPlacementFreeSlots(cfg config.EffectiveConfig, selectedDate time.Time, window workdayWindow, active []LocalWorklog, overtime bool) []ContextFreeSlot {
-	dayStart := time.Date(selectedDate.Year(), selectedDate.Month(), selectedDate.Day(), 0, 0, 0, 0, cfg.Location)
-	dayEnd := dayStart.AddDate(0, 0, 1)
-	workdayEnd := applyClock(selectedDate, cfg.Location, window.dayEndMinutes)
-
-	occupied := make([]localInterval, 0)
-	for _, item := range active {
-		startUTC := item.StartedAtUTC
-		endUTC := item.StartedAtUTC.Add(time.Duration(item.DurationSeconds) * time.Second)
-		startLocal := maxTime(startUTC.In(cfg.Location), dayStart)
-		endLocal := minTime(endUTC.In(cfg.Location), dayEnd)
-		if !startLocal.Before(endLocal) {
-			continue
-		}
-		occupied = append(occupied, localInterval{
-			Start: startLocal,
-			End:   endLocal,
-			ID:    item.ID,
-		})
+	day := time.Date(selectedDate.Year(), selectedDate.Month(), selectedDate.Day(), 0, 0, 0, 0, cfg.Location)
+	analysis := AnalyzeDayIntervals(day, active)
+	slots := freeSlotsUntil(day, cfg.Location, window, day.AddDate(0, 0, 1), analysis.intervals)
+	if overtime {
+		return slots
 	}
 
-	base := []localInterval{{
-		Start: applyClock(selectedDate, cfg.Location, window.dayStartMinutes),
-		End:   dayEnd,
-	}}
-	if window.lunchStart != nil && window.lunchEnd != nil {
-		base = subtractIntervalSet(base, localInterval{
-			Start: applyClock(selectedDate, cfg.Location, *window.lunchStart),
-			End:   applyClock(selectedDate, cfg.Location, *window.lunchEnd),
-		})
+	// A slot may extend past the workday. Regular placement filters only its start.
+	workdayEnd := applyClock(day, cfg.Location, window.dayEndMinutes)
+	end := 0
+	for end < len(slots) && slots[end].Start.Before(workdayEnd) {
+		end++
 	}
-	for _, item := range mergeIntervals(sortIntervals(occupied)) {
-		base = subtractIntervalSet(base, item)
-	}
-
-	slots := make([]ContextFreeSlot, 0, len(base))
-	for _, item := range base {
-		slot, ok := minuteSlot(item.Start, item.End)
-		if !ok {
-			continue
-		}
-		if !overtime && !slot.Start.Before(workdayEnd) {
-			continue
-		}
-		slots = append(slots, slot)
-	}
-	return slots
+	return slots[:end]
 }
 
 func noAutomaticPlacementError(overtimeWouldSucceed bool) error {

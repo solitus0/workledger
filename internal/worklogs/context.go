@@ -285,39 +285,22 @@ func (s *Service) Context(ctx context.Context, cfg config.EffectiveConfig, input
 
 	days := make([]ContextDay, 0, len(selectedDates))
 	for _, selectedDate := range selectedDates {
-		dayStart := time.Date(selectedDate.Year(), selectedDate.Month(), selectedDate.Day(), 0, 0, 0, 0, cfg.Location)
-		dayEnd := dayStart.AddDate(0, 0, 1)
+		analysis := AnalyzeDayIntervals(selectedDate, active)
 		worklogsForDay := make([]LocalWorklog, 0)
-		timelineWorklogs := make([]LocalWorklog, 0)
-		slicesForDay := make([]localInterval, 0)
-		bookedSeconds := 0
-
+		timelineWorklogs := make([]LocalWorklog, 0, len(analysis.overlapping))
+		year, month, dayOfMonth := selectedDate.Date()
 		for _, item := range active {
-			localStart := item.StartedAtUTC.In(cfg.Location)
-			if localStart.Year() == selectedDate.Year() && localStart.Month() == selectedDate.Month() && localStart.Day() == selectedDate.Day() {
+			startYear, startMonth, startDay := item.StartedAtUTC.In(cfg.Location).Date()
+			if startYear == year && startMonth == month && startDay == dayOfMonth {
 				worklogsForDay = append(worklogsForDay, item)
 			}
-
-			startUTC := item.StartedAtUTC
-			endUTC := item.StartedAtUTC.Add(time.Duration(item.DurationSeconds) * time.Second)
-			startLocal := maxTime(startUTC.In(cfg.Location), dayStart)
-			endLocal := minTime(endUTC.In(cfg.Location), dayEnd)
-			if !startLocal.Before(endLocal) {
-				continue
-			}
-			timelineWorklogs = append(timelineWorklogs, item)
-
-			slicesForDay = append(slicesForDay, localInterval{
-				Start: startLocal,
-				End:   endLocal,
-				ID:    item.ID,
-			})
-			bookedSeconds += int(endLocal.Sub(startLocal) / time.Second)
 		}
-
-		slicesForDay = sortIntervals(slicesForDay)
-		collisions := buildCollisions(slicesForDay)
-		freeSlots := buildFreeSlots(selectedDate, cfg.Location, window, slicesForDay)
+		for _, index := range analysis.overlapping {
+			timelineWorklogs = append(timelineWorklogs, active[index])
+		}
+		bookedSeconds := analysis.BookedSeconds()
+		collisions := buildCollisions(sortIntervals(analysis.intervals))
+		freeSlots := buildFreeSlots(selectedDate, cfg.Location, window, analysis.intervals)
 		untilQuotaSeconds := cfg.DailyMinimumQuotaSeconds - bookedSeconds
 
 		day := ContextDay{
@@ -492,10 +475,11 @@ func selectedContextDates(from, to *time.Time, location *time.Location) []time.T
 }
 
 func buildFreeSlots(selectedDate time.Time, location *time.Location, window workdayWindow, occupied []localInterval) []ContextFreeSlot {
-	base := []localInterval{{
-		Start: applyClock(selectedDate, location, window.dayStartMinutes),
-		End:   applyClock(selectedDate, location, window.dayEndMinutes),
-	}}
+	return freeSlotsUntil(selectedDate, location, window, applyClock(selectedDate, location, window.dayEndMinutes), occupied)
+}
+
+func freeSlotsUntil(selectedDate time.Time, location *time.Location, window workdayWindow, end time.Time, occupied []localInterval) []ContextFreeSlot {
+	base := []localInterval{{Start: applyClock(selectedDate, location, window.dayStartMinutes), End: end}}
 	if window.lunchStart != nil && window.lunchEnd != nil {
 		base = subtractIntervalSet(base, localInterval{
 			Start: applyClock(selectedDate, location, *window.lunchStart),

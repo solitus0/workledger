@@ -613,13 +613,8 @@ func (m model) renderProjectedDayBalance() string {
 	if len(m.form.previewRecords) == 0 {
 		return m.muted("No projected change")
 	}
-	projected := m.dayBookedSeconds()
-	for _, record := range m.form.previewRecords {
-		start, end := timelineDayInterval(record, beginningOfDay(m.selectedDate, m.workspace.cfg.Location))
-		if start.Before(end) {
-			projected += int(end.Sub(start) / time.Second)
-		}
-	}
+	day := beginningOfDay(m.selectedDate, m.workspace.cfg.Location)
+	projected := m.dayBookedSeconds() + worklogs.AnalyzeDayIntervals(day, m.form.previewRecords).BookedSeconds()
 	remaining := m.dailyQuotaSeconds() - projected
 	result := formatDuration(projected) + " total"
 	if remaining > 0 {

@@ -45,21 +45,10 @@ func (m model) buildTimelinePlan(previewRecords []worklogs.LocalWorklog, selecte
 	bookings := m.timelineWorklogs()
 	records := appendTimelineRecords(bookings, previewRecords)
 	day := beginningOfDay(m.selectedDate, m.workspace.cfg.Location)
-	overtimeStart, hasOvertime := timelineOvertimeStart(records, day, time.Duration(m.dailyQuotaSeconds())*time.Second)
+	analysis := worklogs.AnalyzeDayIntervals(day, records)
+	overtimeStart, hasOvertime := analysis.QuotaCrossing(time.Duration(m.dailyQuotaSeconds()) * time.Second)
 	visibility.overtime = hasOvertime
-	timelineStart, timelineEnd := workdayStart, workdayEnd
-	for _, record := range records {
-		start, end := timelineDayInterval(record, day)
-		if !start.Before(end) {
-			continue
-		}
-		if start.Before(timelineStart) {
-			timelineStart = start
-		}
-		if end.After(timelineEnd) {
-			timelineEnd = end
-		}
-	}
+	timelineStart, timelineEnd := analysis.ExpandBounds(workdayStart, workdayEnd)
 	framed := width >= 60 && calculateLayout(m.width, m.height, m.activityVisible()).workspace.height >= 23
 	availableWidth := max(3, width)
 	if framed {
@@ -201,4 +190,11 @@ func appendTimelineRecords(persisted, preview []worklogs.LocalWorklog) []worklog
 	records := make([]worklogs.LocalWorklog, 0, len(persisted)+len(preview))
 	records = append(records, persisted...)
 	return append(records, preview...)
+}
+
+func (m model) timelineWorklogs() []worklogs.LocalWorklog {
+	if m.dayContext.Date == m.selectedDate.Format("2006-01-02") && m.dayContext.TimelineWorklogs != nil {
+		return m.dayContext.TimelineWorklogs
+	}
+	return m.worklogs
 }

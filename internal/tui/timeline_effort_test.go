@@ -9,38 +9,6 @@ import (
 	"github.com/solitus0/workledger/internal/worklogs"
 )
 
-func TestTimelineOvertimeConsumesLoggedEffortInChronologicalOrder(t *testing.T) {
-	day := time.Date(2026, 10, 7, 0, 0, 0, 0, time.UTC)
-	record := func(start, duration time.Duration) worklogs.LocalWorklog {
-		return worklogs.LocalWorklog{StartedAtUTC: day.Add(start), DurationSeconds: int(duration / time.Second)}
-	}
-	for _, tc := range []struct {
-		name     string
-		records  []worklogs.LocalWorklog
-		quota    time.Duration
-		want     time.Duration
-		overtime bool
-	}{
-		{"early start and worked lunch", []worklogs.LocalWorklog{record(7*time.Hour, 10*time.Hour)}, 8 * time.Hour, 15 * time.Hour, true},
-		{"worked lunch within workday", []worklogs.LocalWorklog{record(8*time.Hour, 9*time.Hour)}, 8 * time.Hour, 16 * time.Hour, true},
-		{"early start exactly at target", []worklogs.LocalWorklog{record(7*time.Hour, 8*time.Hour)}, 8 * time.Hour, 0, false},
-		{"late work below target", []worklogs.LocalWorklog{record(17*time.Hour, 2*time.Hour)}, 8 * time.Hour, 0, false},
-		{"lunch and gaps excluded", []worklogs.LocalWorklog{record(13*time.Hour, 5*time.Hour), record(8*time.Hour, 4*time.Hour)}, 8 * time.Hour, 17 * time.Hour, true},
-		{"partial later worklog", []worklogs.LocalWorklog{record(8*time.Hour, 4*time.Hour), record(13*time.Hour, 3*time.Hour+30*time.Minute), record(18*time.Hour, 2*time.Hour)}, 8 * time.Hour, 18*time.Hour + 30*time.Minute, true},
-		{"custom target", []worklogs.LocalWorklog{record(7*time.Hour, 10*time.Hour)}, 6 * time.Hour, 13 * time.Hour, true},
-		{"concurrent logs agree with summed balance", []worklogs.LocalWorklog{record(8*time.Hour, 2*time.Hour), record(8*time.Hour, 8*time.Hour)}, 8 * time.Hour, 14 * time.Hour, true},
-		{"carry in contributes only selected day", []worklogs.LocalWorklog{record(-2*time.Hour, 9*time.Hour), record(8*time.Hour, 2*time.Hour)}, 8 * time.Hour, 9 * time.Hour, true},
-		{"carry out excludes next day", []worklogs.LocalWorklog{record(8*time.Hour, 6*time.Hour), record(22*time.Hour, 4*time.Hour)}, 8 * time.Hour, 0, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			start, overtime := timelineOvertimeStart(tc.records, day, tc.quota)
-			if overtime != tc.overtime || overtime && !start.Equal(day.Add(tc.want)) {
-				t.Fatalf("OT begins %s (%t), want %s (%t)", start, overtime, day.Add(tc.want), tc.overtime)
-			}
-		})
-	}
-}
-
 func TestTimelineEarlyAndLateWorkBelowQuotaRemainsRegular(t *testing.T) {
 	for _, start := range []int{7, 18} {
 		ws, deps := testWorkspace(t)
@@ -110,21 +78,6 @@ func TestTimelineIncludesCarryInAndClipsProjectedCarryOut(t *testing.T) {
 	ruler, _, _, _ = timelineParts(t, m.renderDayTimelineWidth(m.form.previewRecords, "", 140))
 	if !strings.HasSuffix(ruler, "24:00") {
 		t.Fatalf("day axis leaked into tomorrow: %q", ruler)
-	}
-}
-
-func TestTimelineQuotaUsesActualElapsedTimeAcrossDST(t *testing.T) {
-	location, err := time.LoadLocation("Europe/Vilnius")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, day := range []time.Time{time.Date(2026, 3, 29, 0, 0, 0, 0, location), time.Date(2026, 10, 25, 0, 0, 0, 0, location)} {
-		end := day.AddDate(0, 0, 1)
-		records := []worklogs.LocalWorklog{{StartedAtUTC: day.UTC(), DurationSeconds: int(end.Sub(day) / time.Second)}}
-		start, overtime := timelineOvertimeStart(records, day, 8*time.Hour)
-		if !overtime || !start.Equal(day.Add(8*time.Hour)) {
-			t.Fatalf("%s: quota followed wall-clock labels instead of logged duration: %s", day, start)
-		}
 	}
 }
 

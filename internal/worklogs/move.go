@@ -52,16 +52,15 @@ func (s *Service) previewMove(ctx context.Context, cfg config.EffectiveConfig, i
 	result := MovePreview{Source: source, Settings: ContextSettings{Timezone: cfg.Location.String(), DayStart: window.dayStart, DayEnd: window.dayEnd, Lunch: window.lunch}}
 	duration := time.Duration(source.DurationSeconds) * time.Second
 	anchors := []time.Time{applyClock(day, cfg.Location, window.dayStartMinutes), applyClock(day, cfg.Location, window.dayEndMinutes).Add(-duration)}
-	occupied := []localInterval{}
 	for _, item := range active {
 		if item.ID == id {
 			continue
 		}
 		result.Bookings = append(result.Bookings, item)
-		occupied = append(occupied, localInterval{Start: item.StartedAtUTC, End: worklogEnd(item), ID: item.ID})
 		anchors = append(anchors, item.StartedAtUTC.Add(-duration), worklogEnd(item))
 	}
-	slots := buildFreeSlots(day, cfg.Location, window, occupied)
+	analysis := AnalyzeDayIntervals(day, result.Bookings)
+	slots := buildFreeSlots(day, cfg.Location, window, analysis.intervals)
 	for _, anchor := range anchors {
 		start := anchor.UTC()
 		if !start.Equal(start.Round(time.Minute)) {
