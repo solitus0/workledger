@@ -525,7 +525,7 @@ func TestChangedAutomaticPlacementRejectsSaveAndRefreshesPreview(t *testing.T) {
 	m.form.previewRecords = []worklogs.LocalWorklog{{
 		StartedAtUTC: time.Date(2026, 5, 21, 9, 30, 0, 0, time.UTC), DurationSeconds: 3600,
 	}}
-	next, cmd := m.Update(mutationResultMsg{kind: "add", err: worklogs.ErrPlacementChanged})
+	next, cmd := m.Update(mutationResultMsg{draftGeneration: m.form.generation, kind: "add", err: worklogs.ErrPlacementChanged})
 	m = next.(model)
 	if m.form == nil || !m.form.previewLoading || cmd == nil || !strings.Contains(m.formError, "availability changed") {
 		t.Fatalf("changed placement did not preserve draft and refresh preview")
@@ -597,7 +597,7 @@ func TestValidationPreservesDraftAndForceResubmitsConflict(t *testing.T) {
 	m.form.inputs[2].SetValue("1h")
 
 	validation := worklogs.ValidationError{Issues: []worklogs.ValidationIssue{{Field: "duration", Message: "duration is invalid"}}}
-	next, _ := m.Update(mutationResultMsg{kind: "add", err: validation})
+	next, _ := m.Update(mutationResultMsg{draftGeneration: m.form.generation, kind: "add", err: validation})
 	m = next.(model)
 	if m.form == nil || !strings.Contains(m.render(), "duration is invalid") {
 		t.Fatalf("validation did not preserve and annotate draft")
@@ -609,7 +609,7 @@ func TestValidationPreservesDraftAndForceResubmitsConflict(t *testing.T) {
 		ConflictingIDs: []string{"row-1"},
 	}
 	m.worklogs = testRows()
-	next, _ = m.Update(mutationResultMsg{kind: "add", err: worklogs.ValidationError{Conflict: conflict}})
+	next, _ = m.Update(mutationResultMsg{draftGeneration: m.form.generation, kind: "add", err: worklogs.ValidationError{Conflict: conflict}})
 	m = next.(model)
 	if m.overlay != forceOverlay || !strings.Contains(m.render(), "Implement ledger export") {
 		t.Fatalf("force confirmation does not show conflicting row")
@@ -683,7 +683,7 @@ func TestConflictRequiresForceConfirmation(t *testing.T) {
 	m.openAddForm()
 	m.form.placement = manualPlacement
 	conflict := &worklogs.ConflictDetail{Reason: "overlap", ConflictingIDs: []string{"other"}}
-	next, _ := m.Update(mutationResultMsg{kind: "add", err: worklogs.ValidationError{Conflict: conflict}})
+	next, _ := m.Update(mutationResultMsg{draftGeneration: m.form.generation, kind: "add", err: worklogs.ValidationError{Conflict: conflict}})
 	m = next.(model)
 	if m.overlay != forceOverlay || m.conflict != conflict {
 		t.Fatalf("conflict state overlay=%v detail=%#v", m.overlay, m.conflict)
@@ -741,5 +741,37 @@ func TestAutomaticAddFormExplainsDayAndProjectedOutcome(t *testing.T) {
 	timelineHeight := lipgloss.Height(m.renderDayTimelineWidth(m.form.previewRecords, "", 119))
 	if timelineLine < 0 || legendLine != timelineLine+timelineHeight {
 		t.Fatalf("calculated timeline and legend are not separated by one blank row: timeline=%d legend=%d\n%s", timelineLine, legendLine, strings.Join(formLines, "\n"))
+	}
+}
+
+func TestClosedWorklogDraftDiscardsLatePreview(t *testing.T) {
+	ws, deps := testWorkspace(t)
+	m := newModel(context.Background(), deps, ws, nil)
+	m.width, m.height = minimumWidth, minimumHeight
+	m.openAddForm()
+	m.form.inputs[durationInput].SetValue("30m")
+	m.schedulePreview()
+	previous := m.form.previewGeneration
+	previousContext := m.form.ctx
+
+	next, _ := m.closeDraft()
+	m = next.(model)
+	if previousContext.Err() != context.Canceled {
+		t.Fatal("closing the draft left its requests running")
+	}
+	m.openAddForm()
+	m.form.inputs[durationInput].SetValue("1h")
+	m.schedulePreview()
+
+	late := previewResultMsg{generation: previous, records: []worklogs.LocalWorklog{{DurationSeconds: 1800}}}
+	next, _ = m.Update(late)
+	m = next.(model)
+	if !m.form.previewLoading || len(m.form.previewRecords) != 0 {
+		t.Fatalf("the new draft accepted the old preview: %+v", m.form.previewRecords)
+	}
+	next, _ = m.Update(previewResultMsg{generation: m.form.previewGeneration, records: []worklogs.LocalWorklog{{DurationSeconds: 3600}}})
+	m = next.(model)
+	if m.form.previewLoading || len(m.form.previewRecords) != 1 || m.form.previewRecords[0].DurationSeconds != 3600 {
+		t.Fatalf("the new draft discarded its own preview: %+v", m.form.previewRecords)
 	}
 }

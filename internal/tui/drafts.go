@@ -47,10 +47,10 @@ func (m model) cancelDraft() (tea.Model, tea.Cmd) {
 }
 func (m model) closeDraft() (tea.Model, tea.Cmd) {
 	stale := m.reloadAfterForm || (m.form != nil && m.form.stale) || (m.presetForm != nil && m.presetForm.stale) || (m.issueForm != nil && m.issueForm.stale)
-	m.form, m.presetForm, m.issueForm, m.planForm = nil, nil, nil, nil
-	m.formError, m.presetFormError, m.issueFormError = "", "", ""
+	m.clearWorklogDraft()
+	m.presetForm, m.issueForm, m.planForm = nil, nil, nil
+	m.presetFormError, m.issueFormError = "", ""
 	m.draftBaseline = nil
-	m.reloadAfterForm = false
 	m.overlay = noOverlay
 	m.clearNotice()
 	if stale {

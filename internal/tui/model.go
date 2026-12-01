@@ -5,11 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/solitus0/workledger/internal/activity"
@@ -135,36 +133,30 @@ type shellState struct {
 }
 
 type worklogsScreen struct {
-	worklogMarks             map[string]int64
-	worklogRange             *worklogRangeState
-	assignmentGen            int
-	worklogView              worklogView
-	worklogs                 []worklogs.LocalWorklog
-	contextDays              []worklogs.ContextDay
-	dayContext               worklogs.ContextDay
-	contextSettings          worklogs.ContextSettings
-	issueMetadata            map[string]worklogs.IssueMetadata
-	worklogSelected          int
-	worklogLoading           bool
-	worklogGen               int
-	issueTotalIssue          string
-	issueTotal               int
-	issueTotalLoading        bool
-	issueTotalErr            string
-	issueTotalGen            int
-	issueSuggestionGen       int
-	formMetadataGen          int
-	issuePickerGen           int
-	issueDetailGen           int
-	descriptionSuggestionGen int
-	contextSummary           worklogs.ContextSummary
-	formError                string
-	conflict                 *worklogs.ConflictDetail
-	selectAfterID            string
-	reloadAfterForm          bool
-	moveGen                  int
-	deleteSelection          []worklogs.LocalWorklog
-	worklogFilter            *worklogFilterState
+	worklogMarks      map[string]int64
+	worklogRange      *worklogRangeState
+	assignmentGen     int
+	worklogView       worklogView
+	worklogs          []worklogs.LocalWorklog
+	contextDays       []worklogs.ContextDay
+	dayContext        worklogs.ContextDay
+	contextSettings   worklogs.ContextSettings
+	issueMetadata     map[string]worklogs.IssueMetadata
+	worklogSelected   int
+	worklogLoading    bool
+	worklogGen        int
+	issueTotalIssue   string
+	issueTotal        int
+	issueTotalLoading bool
+	issueTotalErr     string
+	issueTotalGen     int
+	issuePickerGen    int
+	issueDetailGen    int
+	contextSummary    worklogs.ContextSummary
+	selectAfterID     string
+	moveGen           int
+	deleteSelection   []worklogs.LocalWorklog
+	worklogFilter     *worklogFilterState
 }
 
 type trashScreen struct {
@@ -194,9 +186,9 @@ type statusScreen struct {
 }
 
 type interactionState struct {
-	overlay           overlay
-	move              *moveState
-	form              *formState
+	overlay overlay
+	move    *moveState
+	worklogDraftState
 	planForm          *planFormState
 	planOperation     *planOperationState
 	planConfirmation  *reconcile.ExecutionReview
@@ -344,22 +336,6 @@ type issueTotalResultMsg struct {
 	err          error
 }
 
-type issueSuggestionsResultMsg struct {
-	generation int
-	prefix     string
-	items      []string
-	err        error
-}
-
-type formMetadataResultMsg struct {
-	generation int
-	issueKey   string
-	metadata   map[string]worklogs.IssueMetadata
-	err        error
-}
-
-type issueSuggestionsReadyMsg struct{ generation int }
-
 type issuePickerReadyMsg struct{ generation int }
 
 type issuePickerResultMsg struct {
@@ -378,13 +354,6 @@ type issueDescriptionsResultMsg struct {
 	offset     int
 	items      []worklogs.IssueWorklogDescription
 	hasMore    bool
-	err        error
-}
-
-type descriptionSuggestionsResultMsg struct {
-	generation int
-	issueKey   string
-	items      []string
 	err        error
 }
 
@@ -428,11 +397,12 @@ const (
 )
 
 type mutationResultMsg struct {
-	kind    string
-	records []worklogs.LocalWorklog
-	deleted int
-	refresh refreshScope
-	err     error
+	draftGeneration int
+	kind            string
+	records         []worklogs.LocalWorklog
+	deleted         int
+	refresh         refreshScope
+	err             error
 }
 
 type presetResultMsg struct {
@@ -456,17 +426,6 @@ type activityListResultMsg struct {
 type activityResultMsg struct {
 	entry activity.Entry
 	inner tea.Msg
-}
-
-type previewReadyMsg struct {
-	generation int
-}
-
-type previewResultMsg struct {
-	generation int
-	records    []worklogs.LocalWorklog
-	metadata   map[string]worklogs.IssueMetadata
-	err        error
 }
 
 func newModel(ctx context.Context, deps dependencies, ws *workspace, workspaceErr error) model {
@@ -612,9 +571,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 		m.issueMetadata = msg.metadata
 		m.contextSummary = msg.summary
 		m.contextDays = msg.contextDays
-		if m.form != nil && !m.form.editing {
-			m.form.suggestedStart = suggestedManualStart(m.worklogs, m.selectedDate, m.workspace.cfg.Location)
-		}
+		m.updateWorklogStartSuggestion()
 		m.restoreWorklogSelection(selectedID)
 		return m, tea.Batch(m.startIssueTotalLoad(), m.checkWorklogMarks())
 	case issueTotalResultMsg:
@@ -632,38 +589,8 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 		m.issueTotalErr = ""
 		m.refreshDetailViewport()
 		return m, nil
-	case formMetadataResultMsg:
-		if m.form == nil || msg.generation != m.formMetadataGen || msg.issueKey != strings.TrimSpace(m.form.inputs[issueInput].Value()) {
-			return m, nil
-		}
-		if m.issueMetadata == nil {
-			m.issueMetadata = map[string]worklogs.IssueMetadata{}
-		}
-		delete(m.issueMetadata, msg.issueKey)
-		if msg.err == nil {
-			if item, ok := msg.metadata[msg.issueKey]; ok {
-				m.issueMetadata[msg.issueKey] = item
-			}
-		}
-		return m, nil
-	case issueSuggestionsResultMsg:
-		if m.form == nil || m.form.editing || msg.generation != m.issueSuggestionGen ||
-			msg.prefix != strings.ToUpper(strings.TrimSpace(m.form.inputs[issueInput].Value())) {
-			return m, nil
-		}
-		if msg.err == nil {
-			m.form.inputs[issueInput].SetSuggestions(msg.items)
-			m.form.suggestedIssue = ""
-			if len(msg.items) > 0 {
-				m.form.suggestedIssue = msg.items[0]
-			}
-		}
-		return m, nil
-	case issueSuggestionsReadyMsg:
-		if m.form == nil || m.form.editing || msg.generation != m.issueSuggestionGen {
-			return m, nil
-		}
-		return m, m.issueSuggestionsCmd(msg.generation)
+	case formMetadataResultMsg, issueSuggestionsResultMsg, issueSuggestionsReadyMsg, descriptionSuggestionsResultMsg, previewReadyMsg, previewResultMsg:
+		return m.updateWorklogDraftResult(msg)
 	case issuePickerReadyMsg:
 		if m.issuePicker == nil || msg.generation != m.issuePicker.generation {
 			return m, nil
@@ -682,19 +609,6 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 		return m.applyIssueTextSearchResult(msg)
 	case issueHistoryResultMsg:
 		return m.applyIssueHistoryResult(msg)
-	case descriptionSuggestionsResultMsg:
-		if m.form == nil || msg.generation != m.descriptionSuggestionGen ||
-			!strings.EqualFold(strings.TrimSpace(m.form.inputs[issueInput].Value()), msg.issueKey) {
-			return m, nil
-		}
-		if msg.err == nil {
-			m.form.inputs[descriptionInput].SetSuggestions(msg.items)
-			m.form.suggestedDescription = ""
-			if len(msg.items) > 0 {
-				m.form.suggestedDescription = msg.items[0]
-			}
-		}
-		return m, nil
 	case trashResultMsg:
 		if msg.generation != m.trashGen || !sameDay(msg.date, m.selectedDate) {
 			return m, nil
@@ -889,19 +803,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 				m.setNotice(noticeWarning, "presets changed externally; reload before saving")
 				cmds = append(cmds, m.startPresetLoad())
 			} else if m.form != nil {
-				m.reloadAfterForm = true
-				cmds = append(cmds, m.descriptionSuggestionsCmd())
-				if m.issuePicker != nil {
-					cmds = append(cmds, m.loadIssuePickerPage(m.issuePicker.page, false))
-				}
-				if m.form.editing {
-					cmds = append(cmds, m.formMetadataCmd())
-					m.form.stale = true
-					m.setNotice(noticeWarning, "worklogs changed externally; reload before saving")
-				} else {
-					m.setNotice(noticeInfo, "availability changed; recalculating placement")
-					cmds = append(cmds, m.scheduleIssueSuggestions(false), m.startWorklogLoad(), m.schedulePreview())
-				}
+				cmds = append(cmds, m.worklogDraftLedgerChanged())
 			} else {
 				cmds = append(cmds, m.refreshCmd(refreshWorkspace))
 				if m.plan != nil && m.workspace.plans != nil {
@@ -958,44 +860,6 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 	case presetDescriptionSuggestionsResultMsg:
 		if m.presetForm != nil && msg.err == nil && strings.EqualFold(strings.TrimSpace(m.presetForm.inputs[1].Value()), msg.issue) {
 			m.presetForm.inputs[4].SetSuggestions(msg.items)
-		}
-		return m, nil
-	case previewReadyMsg:
-		if m.form == nil || m.form.editing || msg.generation != m.form.previewGeneration {
-			return m, nil
-		}
-		return m, m.previewCmd(msg.generation)
-	case previewResultMsg:
-		if m.form == nil || msg.generation != m.form.previewGeneration {
-			return m, nil
-		}
-		m.form.previewLoading = false
-		m.form.previewRecords = nil
-		m.form.previewError = ""
-		m.form.previewConflict = ""
-		m.form.previewOvertimeAvailable = false
-		if msg.err != nil {
-			if m.form.placement == manualPlacement {
-				m.form.previewError = msg.err.Error()
-				if record, reason, ok := manualConflictPreview(msg.err); ok {
-					m.form.previewRecords = []worklogs.LocalWorklog{record}
-					m.form.previewConflict = reason
-				}
-			} else {
-				m.form.previewOvertimeAvailable = overtimePlacementAvailable(msg.err)
-				m.form.previewError = automaticPlacementMessage(msg.err)
-			}
-		} else {
-			m.form.previewRecords = msg.records
-		}
-		delete(m.issueMetadata, strings.TrimSpace(m.form.inputs[issueInput].Value()))
-		if len(msg.metadata) > 0 {
-			if m.issueMetadata == nil {
-				m.issueMetadata = make(map[string]worklogs.IssueMetadata)
-			}
-			for key, metadata := range msg.metadata {
-				m.issueMetadata[key] = metadata
-			}
 		}
 		return m, nil
 	case tea.MouseClickMsg:
@@ -1478,55 +1342,6 @@ func refreshForMutation(kind string) refreshScope {
 	}
 }
 
-func (m model) submitFormCmd() tea.Cmd {
-	form := *m.form
-	ws := m.workspace
-	checkWritable := m.deps.checkWritable
-	ctx := m.ctx
-	selectedDate := m.selectedDate
-	return func() tea.Msg {
-		if err := checkWritable(ws.sqlitePath, "tui worklog save"); err != nil {
-			return mutationResultMsg{kind: "save", err: err}
-		}
-		issue := strings.TrimSpace(form.inputs[0].Value())
-		started := normalizeFormStart(form.inputs[1].Value())
-		duration := normalizeTUIDuration(form.inputs[2].Value())
-		description := form.inputs[3].Value()
-		if !form.editing {
-			refresh := refreshScope(0)
-			if form.sourcePresetID != "" {
-				refresh = refreshPresets
-			}
-			input := worklogs.AddInput{}
-			if form.placement == manualPlacement {
-				started = manualAddStart(selectedDate, ws.cfg.Location, form.inputs[startInput].Value())
-				input = worklogs.AddInput{
-					IssueKey: issue, Started: started, Duration: duration, Description: description, Force: form.force,
-				}
-			} else {
-				input = automaticAddInput(m.selectedDate, form.placement, form.overtime, form.noLunch, issue, duration, description)
-				input.ExpectedPlacement = placementExpectations(form.previewRecords)
-			}
-			var result worklogs.AddResult
-			var err error
-			if form.sourcePresetID != "" {
-				result, err = ws.presets.ApplyDraft(ctx, ws.cfg, form.sourcePresetID, form.sourcePresetRevision, input)
-				if errors.Is(err, presets.ErrConflict) {
-					return mutationResultMsg{kind: "preset-source", err: err}
-				}
-			} else {
-				result, err = ws.mutations.Add(ctx, ws.cfg, input)
-			}
-			return mutationResultMsg{kind: "add", records: result.Records, refresh: refresh, err: err}
-		}
-		_, err := ws.mutations.Update(ctx, ws.cfg, form.id, worklogs.PatchInput{
-			IssueKey: &issue, Started: &started, Duration: &duration, Description: &description,
-			Force: form.force, ExpectedRevision: form.revision,
-		})
-		return mutationResultMsg{kind: "edit", err: err}
-	}
-}
-
 func (m model) deleteCmd(item worklogs.LocalWorklog) tea.Cmd {
 	ws := m.workspace
 	ctx := m.ctx
@@ -1584,421 +1399,6 @@ func (m model) restoreTrashDayCmd(date time.Time, items []worklogs.TrashRecord) 
 		result, err := ws.trash.RestoreTrashBatchExpected(ctx, ws.cfg, worklogs.TrashFilters{ListFilters: worklogs.ListFilters{From: dateValue, To: dateValue}, StorageScope: worklogs.TrashScopeLocal}, ids)
 		return mutationResultMsg{kind: "restore-day", deleted: len(result.Items), err: err}
 	}
-}
-
-func (m *model) openAddForm() tea.Cmd {
-	form := m.newForm(false, "", 0, "", "", "", "")
-	form.suggestedStart = suggestedManualStart(m.worklogs, m.selectedDate, m.workspace.cfg.Location)
-	m.form = &form
-	m.formError = ""
-	m.resizeForm()
-	m.rememberDraft()
-	m.descriptionSuggestionGen++
-	return m.scheduleIssueSuggestions(false)
-}
-
-func (m *model) openEditForm(item worklogs.LocalWorklog) {
-	local := item.StartedAtUTC.In(m.workspace.cfg.Location)
-	form := m.newForm(true, item.ID, item.Revision, item.IssueKey, local.Format("2006-01-02 15:04"), formatDurationInput(item.DurationSeconds), item.Description)
-	m.form = &form
-	m.formError = ""
-	m.resizeForm()
-	m.rememberDraft()
-	m.descriptionSuggestionGen++
-}
-
-func (m model) newForm(editing bool, id string, revision int64, issue, started, duration, description string) formState {
-	values := []string{issue, started, duration, description}
-	startPlaceholder := "HH:MM"
-	if editing {
-		startPlaceholder = "YYYY-MM-DD HH:MM"
-	}
-	placeholders := []string{"Optional, e.g. PROJ-123", startPlaceholder, "1h30m", "What was done"}
-	var inputs [4]textinput.Model
-	for index := range inputs {
-		input := textinput.New()
-		if m.deps.noColor {
-			input.SetVirtualCursor(false)
-			input.SetStyles(textinput.Styles{})
-		} else {
-			input.SetStyles(m.colors.textInputStyles())
-		}
-		input.Prompt = ""
-		input.Placeholder = placeholders[index]
-		input.SetValue(values[index])
-		input.SetWidth(48)
-		inputs[index] = input
-	}
-	inputs[0].CharLimit = 64
-	inputs[0].ShowSuggestions = true
-	inputs[1].CharLimit = 5
-	if editing {
-		inputs[1].CharLimit = 32
-	}
-	inputs[2].CharLimit = 24
-	inputs[3].CharLimit = 240
-	inputs[3].ShowSuggestions = true
-	placement := fillPlacement
-	if editing {
-		placement = manualPlacement
-	}
-	form := formState{inputs: inputs, focus: issueField, errorField: issueField, editing: editing, id: id, revision: revision, placement: placement}
-	form.inputs[issueInput].Focus()
-	return form
-}
-
-func (m *model) restyleFormInputs() {
-	if m.form == nil || m.deps.noColor {
-		return
-	}
-	styles := m.colors.textInputStyles()
-	for index := range m.form.inputs {
-		m.form.inputs[index].SetStyles(styles)
-	}
-}
-
-func (m model) issueSuggestionsCmd(generation int) tea.Cmd {
-	ws := m.workspace
-	ctx := m.ctx
-	prefix := strings.ToUpper(strings.TrimSpace(m.form.inputs[issueInput].Value()))
-	return func() tea.Msg {
-		used, _, err := ws.worklogs.ListUsedIssues(ctx, worklogs.IssueFindByPrefix, prefix, issueSuggestionLimit, 0)
-		items := make([]string, 0, len(used))
-		for _, item := range used {
-			items = append(items, item.IssueKey)
-		}
-		return issueSuggestionsResultMsg{generation: generation, prefix: prefix, items: items, err: err}
-	}
-}
-
-func (m *model) scheduleIssueSuggestions(debounce bool) tea.Cmd {
-	if m.form == nil || m.form.editing {
-		return nil
-	}
-	m.issueSuggestionGen++
-	m.form.inputs[issueInput].SetSuggestions(nil)
-	m.form.suggestedIssue = ""
-	generation := m.issueSuggestionGen
-	if debounce {
-		return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg {
-			return issueSuggestionsReadyMsg{generation: generation}
-		})
-	}
-	return m.issueSuggestionsCmd(generation)
-}
-
-func (m *model) descriptionSuggestionsCmd() tea.Cmd {
-	issueKey := strings.ToUpper(strings.TrimSpace(m.form.inputs[issueInput].Value()))
-	m.descriptionSuggestionGen++
-	m.form.inputs[descriptionInput].SetSuggestions(nil)
-	m.form.suggestedDescription = ""
-	if issueKey == "" {
-		return nil
-	}
-	generation := m.descriptionSuggestionGen
-	ws := m.workspace
-	ctx := m.ctx
-	return func() tea.Msg {
-		items, err := ws.worklogs.ListRecentDescriptions(ctx, issueKey, descriptionSuggestionLimit)
-		return descriptionSuggestionsResultMsg{generation: generation, issueKey: issueKey, items: items, err: err}
-	}
-}
-
-func (m *model) invalidateDescriptionSuggestions() {
-	m.descriptionSuggestionGen++
-	m.form.inputs[descriptionInput].SetSuggestions(nil)
-	m.form.suggestedDescription = ""
-}
-
-func (m *model) focusForm(field formField) {
-	for i := range m.form.inputs {
-		m.form.inputs[i].Blur()
-	}
-	m.form.focus = field
-	if index, ok := inputIndexForField(field); ok {
-		m.form.inputs[index].Focus()
-	}
-}
-
-func (m *model) moveFormFocus(delta int) tea.Cmd {
-	fields := m.formFields()
-	current := 0
-	for index, field := range fields {
-		if field == m.form.focus {
-			current = index
-			break
-		}
-	}
-	currentField := fields[current]
-	if currentField == durationField {
-		m.normalizeDurationInput()
-	}
-	next := (current + delta + len(fields)) % len(fields)
-	m.focusForm(fields[next])
-	if currentField == issueField {
-		return m.descriptionSuggestionsCmd()
-	}
-	return nil
-}
-
-func (m *model) normalizeDurationInput() {
-	input := m.form.inputs[durationInput]
-	input.SetValue(normalizeTUIDuration(input.Value()))
-	m.form.inputs[durationInput] = input
-}
-
-func normalizeTUIDuration(value string) string {
-	trimmed := strings.TrimSpace(value)
-	compact := strings.Join(strings.Fields(trimmed), "")
-	if hoursText, minutesText, found := strings.Cut(compact, ":"); found &&
-		strings.Count(compact, ":") == 1 && decimalDigits(hoursText) && decimalDigits(minutesText) {
-		hours, hoursErr := strconv.Atoi(hoursText)
-		minutes, minutesErr := strconv.Atoi(minutesText)
-		if hoursErr == nil && minutesErr == nil && minutes < 60 {
-			switch {
-			case hours == 0:
-				return fmt.Sprintf("%dm", minutes)
-			case minutes == 0:
-				return fmt.Sprintf("%dh", hours)
-			default:
-				return fmt.Sprintf("%dh%dm", hours, minutes)
-			}
-		}
-	}
-	if _, err := time.ParseDuration(compact); err == nil {
-		return compact
-	}
-	return trimmed
-}
-
-func decimalDigits(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, char := range value {
-		if char < '0' || char > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func suggestedManualStart(items []worklogs.LocalWorklog, selectedDate time.Time, location *time.Location) string {
-	if location == nil {
-		location = selectedDate.Location()
-	}
-	var latestEnd time.Time
-	for _, item := range items {
-		if item.DurationSeconds <= 0 || !sameDay(item.StartedAtUTC.In(location), selectedDate.In(location)) {
-			continue
-		}
-		end := item.StartedAtUTC.Add(time.Duration(item.DurationSeconds) * time.Second)
-		if latestEnd.IsZero() || end.After(latestEnd) {
-			latestEnd = end
-		}
-	}
-	if latestEnd.IsZero() {
-		return ""
-	}
-	if truncated := latestEnd.Truncate(time.Minute); !latestEnd.Equal(truncated) {
-		latestEnd = truncated.Add(time.Minute)
-	}
-	localEnd := latestEnd.In(location)
-	if !sameDay(localEnd, selectedDate.In(location)) || ambiguousLocalMinute(latestEnd, location) {
-		return ""
-	}
-	return localEnd.Format("15:04")
-}
-
-func ambiguousLocalMinute(value time.Time, location *time.Location) bool {
-	local := value.In(location)
-	matches := 0
-	for offset := -4 * time.Hour; offset <= 4*time.Hour; offset += time.Minute {
-		candidate := value.Add(offset).In(location)
-		if candidate.Year() == local.Year() && candidate.Month() == local.Month() && candidate.Day() == local.Day() &&
-			candidate.Hour() == local.Hour() && candidate.Minute() == local.Minute() {
-			matches++
-			if matches > 1 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (m model) formFields() []formField {
-	if m.form.editing {
-		return []formField{issueField, startField, durationField, descriptionField}
-	}
-	if m.form.placement == manualPlacement {
-		return []formField{issueField, startField, durationField, descriptionField}
-	}
-	return []formField{issueField, durationField, descriptionField}
-}
-
-func inputIndexForField(field formField) (int, bool) {
-	switch field {
-	case issueField:
-		return issueInput, true
-	case startField:
-		return startInput, true
-	case durationField:
-		return durationInput, true
-	case descriptionField:
-		return descriptionInput, true
-	default:
-		return 0, false
-	}
-}
-
-func (m model) changePlacement(delta int) (tea.Model, tea.Cmd) {
-	placements := []placementMode{manualPlacement, fitPlacement, fillPlacement}
-	index := 0
-	for candidate, placement := range placements {
-		if placement == m.form.placement {
-			index = candidate
-			break
-		}
-	}
-	m.form.placement = placements[(index+delta+len(placements))%len(placements)]
-	m.formError = ""
-	return m, m.schedulePreview()
-}
-
-func (m *model) resizeForm() {
-	if m.form == nil {
-		return
-	}
-	width := max(12, m.formContentWidth()-15)
-	for index := range m.form.inputs {
-		m.form.inputs[index].SetWidth(width)
-	}
-}
-
-func (m *model) invalidatePreview() {
-	m.form.previewGeneration++
-	m.formMetadataGen++
-	m.form.previewLoading = false
-	m.form.previewRecords = nil
-	m.form.previewError = ""
-	m.form.previewConflict = ""
-	m.form.previewOvertimeAvailable = false
-}
-
-func (m *model) schedulePreview() tea.Cmd {
-	if m.form == nil {
-		return nil
-	}
-	m.invalidatePreview()
-	if m.form.editing {
-		return m.formMetadataCmd()
-	}
-	if strings.TrimSpace(m.form.inputs[durationInput].Value()) == "" ||
-		(m.form.placement == manualPlacement && strings.TrimSpace(m.form.inputs[startInput].Value()) == "") {
-		return m.formMetadataCmd()
-	}
-	m.form.previewLoading = true
-	generation := m.form.previewGeneration
-	return tea.Tick(150*time.Millisecond, func(time.Time) tea.Msg {
-		return previewReadyMsg{generation: generation}
-	})
-}
-
-func (m model) previewCmd(generation int) tea.Cmd {
-	form := *m.form
-	ws := m.workspace
-	ctx := m.ctx
-	issue := strings.TrimSpace(form.inputs[issueInput].Value())
-	duration := normalizeTUIDuration(form.inputs[durationInput].Value())
-	input := automaticAddInput(m.selectedDate, form.placement, form.overtime, form.noLunch, issue, duration, "placement preview")
-	if form.placement == manualPlacement {
-		input = worklogs.AddInput{
-			IssueKey:    issue,
-			Started:     manualAddStart(m.selectedDate, ws.cfg.Location, form.inputs[startInput].Value()),
-			Duration:    duration,
-			Description: "placement preview",
-		}
-	}
-	return func() tea.Msg {
-		result, err := ws.worklogs.PreviewAdd(ctx, ws.cfg, input)
-		metadata, metadataErr := ws.worklogs.LookupIssueMetadata(ctx, []string{input.IssueKey})
-		if metadataErr != nil {
-			metadata = nil
-		}
-		return previewResultMsg{generation: generation, records: result.Records, metadata: metadata, err: err}
-	}
-}
-
-func (m model) previewInputField(field formField) bool {
-	if field == issueField || field == durationField {
-		return true
-	}
-	return m.form.placement == manualPlacement && field == startField
-}
-
-func manualConflictPreview(err error) (worklogs.LocalWorklog, string, bool) {
-	var validation worklogs.ValidationError
-	if !errors.As(err, &validation) || validation.Conflict == nil {
-		return worklogs.LocalWorklog{}, "", false
-	}
-	attempted := validation.Conflict.Attempted
-	startedAt, parseErr := time.Parse(time.RFC3339, attempted.StartedAtUTC)
-	if parseErr != nil || attempted.DurationSeconds <= 0 {
-		return worklogs.LocalWorklog{}, "", false
-	}
-	reason := validation.Conflict.Reason
-	if reason == "" {
-		reason = "conflict"
-	}
-	return worklogs.LocalWorklog{
-		IssueKey:        attempted.IssueKey,
-		StartedAtUTC:    startedAt,
-		DurationSeconds: attempted.DurationSeconds,
-		Description:     attempted.Description,
-	}, reason, true
-}
-
-func automaticAddInput(date time.Time, placement placementMode, overtime, noLunch bool, issue, duration, description string) worklogs.AddInput {
-	dateValue := date.Format("2006-01-02")
-	return worklogs.AddInput{
-		IssueKey:    issue,
-		Fit:         placement == fitPlacement,
-		Fill:        placement == fillPlacement,
-		Overtime:    overtime,
-		NoLunch:     noLunch,
-		From:        dateValue,
-		To:          dateValue,
-		Duration:    duration,
-		Description: description,
-	}
-}
-
-func placementExpectations(records []worklogs.LocalWorklog) []worklogs.PlacementExpectation {
-	expected := make([]worklogs.PlacementExpectation, 0, len(records))
-	for _, record := range records {
-		expected = append(expected, worklogs.PlacementExpectation{
-			StartedAtUTC:    record.StartedAtUTC,
-			DurationSeconds: record.DurationSeconds,
-		})
-	}
-	return expected
-}
-
-func overtimePlacementAvailable(err error) bool {
-	return strings.Contains(err.Error(), "use --overtime")
-}
-
-func automaticPlacementMessage(err error) string {
-	if field, message := validationFeedback(err); field == "duration" {
-		return message
-	}
-	if overtimePlacementAvailable(err) {
-		return "No eligible placement is available; allowing later starts can succeed."
-	}
-	if strings.Contains(err.Error(), "no free slot available") {
-		return "No free slot is available on the selected day."
-	}
-	return err.Error()
 }
 
 func firstText(values ...string) string {
@@ -2106,21 +1506,6 @@ func (m model) close() {
 	}
 }
 
-func normalizeFormStart(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) > 10 && value[10] == ' ' {
-		return value[:10] + "T" + value[11:]
-	}
-	return value
-}
-
-func manualAddStart(selectedDate time.Time, location *time.Location, value string) string {
-	if location == nil {
-		location = selectedDate.Location()
-	}
-	return selectedDate.In(location).Format("2006-01-02") + "T" + strings.TrimSpace(value)
-}
-
 func formatDurationInput(seconds int) string {
 	duration := time.Duration(seconds) * time.Second
 	hours := int(duration / time.Hour)
@@ -2155,21 +1540,4 @@ func clampIndex(index, length int) int {
 		return 0
 	}
 	return min(max(index, 0), length-1)
-}
-
-// Form metadata remains available before duration or placement is entered.
-func (m *model) formMetadataCmd() tea.Cmd {
-	m.formMetadataGen++
-	if m.form == nil || m.workspace == nil {
-		return nil
-	}
-	issue := strings.TrimSpace(m.form.inputs[issueInput].Value())
-	if !worklogs.IsValidIssueKey(issue) {
-		return nil
-	}
-	generation, ws, ctx := m.formMetadataGen, m.workspace, m.ctx
-	return func() tea.Msg {
-		metadata, err := ws.worklogs.LookupIssueMetadata(ctx, []string{issue})
-		return formMetadataResultMsg{generation: generation, issueKey: issue, metadata: metadata, err: err}
-	}
 }

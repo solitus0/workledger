@@ -439,18 +439,6 @@ func (m model) updatePresetPicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m *model) openAddFromPreset(item presets.Preset) tea.Cmd {
-	form := m.newForm(false, "", 0, item.IssueKey, item.StartTime, formatDurationInput(item.DurationSeconds), item.Description)
-	form.placement = manualPlacement
-	form.sourcePresetID = item.ID
-	form.sourcePresetRevision = item.Revision
-	m.form = &form
-	m.formError = ""
-	m.resizeForm()
-	m.descriptionSuggestionGen++
-	return tea.Batch(m.scheduleIssueSuggestions(false), m.descriptionSuggestionsCmd(), m.schedulePreview())
-}
-
 func presetSummary(item presets.Preset) string {
 	return fmt.Sprintf("%s · %s · %s", item.IssueKey, item.StartTime, formatDuration(item.DurationSeconds))
 }

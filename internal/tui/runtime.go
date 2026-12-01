@@ -203,32 +203,6 @@ func Run(ctx context.Context, input io.Reader, output io.Writer, theme Theme) er
 	return err
 }
 
-type formState struct {
-	inputs                   [4]textinput.Model
-	focus                    formField
-	editing                  bool
-	id                       string
-	revision                 int64
-	stale                    bool
-	saving                   bool
-	errorField               formField
-	force                    bool
-	placement                placementMode
-	overtime                 bool
-	noLunch                  bool
-	previewGeneration        int
-	previewLoading           bool
-	previewRecords           []worklogs.LocalWorklog
-	previewError             string
-	previewConflict          string
-	previewOvertimeAvailable bool
-	suggestedIssue           string
-	suggestedStart           string
-	suggestedDescription     string
-	sourcePresetID           string
-	sourcePresetRevision     int64
-}
-
 type presetFormState struct {
 	inputs     [5]textinput.Model
 	focus      int
@@ -272,39 +246,3 @@ type issuePickerState struct {
 	detailScroll  int
 	detailAdvance int
 }
-
-type placementMode int
-
-const (
-	manualPlacement placementMode = iota
-	fitPlacement
-	fillPlacement
-)
-
-func (p placementMode) String() string {
-	switch p {
-	case fitPlacement:
-		return "Fit"
-	case fillPlacement:
-		return "Fill"
-	default:
-		return "Manual"
-	}
-}
-
-type formField int
-
-const (
-	placementField formField = iota
-	issueField
-	startField
-	durationField
-	descriptionField
-)
-
-const (
-	issueInput = iota
-	startInput
-	durationInput
-	descriptionInput
-)

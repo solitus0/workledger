@@ -47,13 +47,13 @@ func (m model) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.changePlacement(1)
 			}
 		case "ctrl+o":
-			if !m.form.editing && m.form.placement != manualPlacement {
+			if m.form.automaticPlacement() {
 				m.form.overtime = !m.form.overtime
 				m.formError = ""
 				return m, m.schedulePreview()
 			}
 		case "ctrl+l":
-			if !m.form.editing && m.form.placement != manualPlacement {
+			if m.form.automaticPlacement() {
 				m.form.noLunch = !m.form.noLunch
 				m.formError = ""
 				return m, m.schedulePreview()
@@ -105,7 +105,7 @@ func (m model) beginFormSubmit() (tea.Model, tea.Cmd) {
 		m.overlay = reloadOverlay
 		return m, nil
 	}
-	if !m.form.editing && m.form.placement != manualPlacement {
+	if m.form.automaticPlacement() {
 		if m.form.previewLoading {
 			m.formError = "wait for the placement preview"
 			return m, nil
@@ -174,25 +174,10 @@ func (m *model) acceptFormSuggestion(msg tea.Msg) (tea.Cmd, bool) {
 	return nil, true
 }
 
-func (m model) handleMutationResult(msg mutationResultMsg) (tea.Model, tea.Cmd) {
-	if m.form != nil {
-		m.form.saving = false
-	}
-	if msg.kind == "move" && m.move != nil {
-		m.move.saving = false
-		if msg.err != nil {
-			m.move.err = msg.err.Error()
-			m.move.preview.Positions = nil
-			if errors.Is(msg.err, worklogs.ErrPlacementChanged) {
-				return m, m.loadMove(m.move.preview.Source.Revision)
-			}
-			return m, nil
-		}
-		m.selectAfterID = m.move.preview.Source.ID
-		m.move = nil
-	}
+func (m model) applyWorklogSaveResult(msg mutationResultMsg) (tea.Model, tea.Cmd) {
+	m.form.saving = false
 	if msg.err != nil {
-		if msg.kind == "preset-source" && errors.Is(msg.err, presets.ErrConflict) && m.form != nil {
+		if msg.kind == "preset-source" && errors.Is(msg.err, presets.ErrConflict) {
 			m.form.sourcePresetID = ""
 			m.form.sourcePresetRevision = 0
 			m.formError = "preset changed or was deleted; review this detached draft and save again"
@@ -206,11 +191,7 @@ func (m model) handleMutationResult(msg mutationResultMsg) (tea.Model, tea.Cmd) 
 		}
 		var validation worklogs.ValidationError
 		if errors.As(msg.err, &validation) && validation.Conflict != nil {
-			if msg.kind == "restore" || msg.kind == "restore-day" {
-				m.setNotice(noticeError, "restore conflict; no worklogs were restored")
-				return m, m.refreshCmd(refreshWorkspace)
-			}
-			if m.form != nil && !m.form.editing && m.form.placement != manualPlacement {
+			if m.form.automaticPlacement() {
 				m.formError = "availability changed; recalculating placement"
 				return m, m.schedulePreview()
 			}
@@ -219,40 +200,16 @@ func (m model) handleMutationResult(msg mutationResultMsg) (tea.Model, tea.Cmd) 
 			return m, nil
 		}
 		if errors.Is(msg.err, worklogs.ErrConflict) {
-			if msg.kind == "restore" || msg.kind == "restore-day" {
-				m.setNotice(noticeWarning, "trash changed externally; nothing was restored")
-				return m, m.refreshCmd(refreshWorkspace)
-			}
-			if m.form != nil {
-				m.form.stale = true
-				m.overlay = reloadOverlay
-			} else {
-				m.setNotice(noticeWarning, "worklog changed externally; list reloaded")
-				return m, m.refreshCmd(refreshWorkspace)
-			}
+			m.form.stale = true
+			m.overlay = reloadOverlay
 			return m, nil
 		}
-		if m.form != nil {
-			m.worklogValidation(msg.err)
-		} else {
-			m.setNotice(noticeError, msg.err.Error())
-		}
+		m.worklogValidation(msg.err)
 		return m, nil
 	}
-	m.form = nil
-	m.reloadAfterForm = false
-	m.formError = ""
+	m.clearWorklogDraft()
 	m.overlay = noOverlay
 	m.setNotice(noticeSuccess, msg.kind+" succeeded")
-	if msg.kind == "delete-day" {
-		m.setNotice(noticeSuccess, fmt.Sprintf("deleted %s from %s", pluralizeWorklogs(msg.deleted), m.selectedDate.Format("2006-01-02")))
-	}
-	if msg.kind == "restore" {
-		m.setNotice(noticeSuccess, "restored worklog from trash")
-	}
-	if msg.kind == "restore-day" {
-		m.setNotice(noticeSuccess, fmt.Sprintf("restored %s on %s", pluralizeWorklogs(msg.deleted), m.selectedDate.Format("2006-01-02")))
-	}
 	if msg.kind == "add" && len(msg.records) > 0 {
 		m.selectAfterID = msg.records[0].ID
 		if len(msg.records) == 1 {

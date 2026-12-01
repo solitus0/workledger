@@ -42,7 +42,7 @@ func TestMutationRefreshEffectsStayCapabilityScoped(t *testing.T) {
 }
 
 func TestInteractionStateChoosesOneActiveMode(t *testing.T) {
-	state := interactionState{form: &formState{}, presetForm: &presetFormState{}, planOperation: &planOperationState{}}
+	state := interactionState{worklogDraftState: worklogDraftState{form: &formState{}}, presetForm: &presetFormState{}, planOperation: &planOperationState{}}
 	if got := state.kind(); got != interactionPlanOperation {
 		t.Fatalf("active interaction = %v, want plan operation", got)
 	}

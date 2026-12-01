@@ -301,10 +301,7 @@ func (m model) updateIssuePicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.worklogAssignment.err = ""
 			return m, nil
 		}
-		m.form.inputs[issueInput].SetValue(issue)
-		m.formError = ""
-		m.invalidateDescriptionSuggestions()
-		return m, tea.Batch(m.scheduleIssueSuggestions(false), m.schedulePreview())
+		return m, m.selectDraftIssue(issue)
 	}
 	if !picker.searching {
 		switch key.String() {
