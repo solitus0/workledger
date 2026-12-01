@@ -269,7 +269,7 @@ func (s *Service) buildJiraDataPushPlan(ctx context.Context, cfg config.Effectiv
 					if request.inspectCleanup {
 						owned := filterJiraWorklogsByUserAndWindow(worklogs, user, from, to)
 						scope.hasOwnedWorklogs = len(owned) > 0
-						scope.cleanupRows = normalizeDeletedJiraDataRows(request.issue, owned)
+						scope.cleanupRows = normalizeDeletedJiraRows(request.issue, owned)
 					}
 					return scope
 				}), nil

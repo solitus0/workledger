@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/solitus0/workledger/internal/adapter/clockify"
-	"github.com/solitus0/workledger/internal/adapter/jiracloud"
 	"github.com/solitus0/workledger/internal/adapter/jiradatacenter"
 	"github.com/solitus0/workledger/internal/reconcile/model"
 	"github.com/solitus0/workledger/internal/worklogs"
@@ -74,18 +73,9 @@ func archiveWarning(adapterFamily string, deletedCount int, err error) string {
 	return fmt.Sprintf("%s remote cleanup deleted %d worklogs but trash archival failed: %v", adapterFamily, deletedCount, err)
 }
 
-func normalizeDeletedJiraDataRows(issueKey string, scope []jiradatacenter.Worklog) []model.Row {
+func normalizeDeletedJiraRows(issueKey string, scope []jiradatacenter.Worklog) []model.Row {
 	rows := make([]model.Row, 0, len(scope))
-	for _, remote := range normalizeJiraDataScope(scope) {
-		remote.IssueKey = issueKey
-		rows = append(rows, remote)
-	}
-	return rows
-}
-
-func normalizeDeletedJiraCloudRows(issueKey string, scope []jiracloud.Worklog) []model.Row {
-	rows := make([]model.Row, 0, len(scope))
-	for _, remote := range normalizeJiraCloudScope(scope) {
+	for _, remote := range normalizeJiraScope(scope) {
 		remote.IssueKey = issueKey
 		rows = append(rows, remote)
 	}

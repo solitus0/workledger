@@ -287,12 +287,12 @@ func (s *Service) buildJiraCloudPushPlan(ctx context.Context, cfg config.Effecti
 					rows, _ := jiracloud.NormalizeIssueWorklogs(request.issue, worklogs, user, from, to)
 					scope := jiraFetchedScope{
 						targetRows:     sortRows(rows),
-						foreignPresent: hasForeignJiraCloudWorklogs(worklogs, user, from, to),
+						foreignPresent: hasForeignJiraWorklogs(worklogs, user, from, to),
 					}
 					if request.inspectCleanup {
-						owned := filterJiraCloudWorklogsByUserAndWindow(worklogs, user, from, to)
+						owned := filterJiraWorklogsByUserAndWindow(worklogs, user, from, to)
 						scope.hasOwnedWorklogs = len(owned) > 0
-						scope.cleanupRows = normalizeDeletedJiraCloudRows(request.issue, owned)
+						scope.cleanupRows = normalizeDeletedJiraRows(request.issue, owned)
 					}
 					return scope
 				}), nil
@@ -353,39 +353,4 @@ func resolveJiraCloudRouteProfile(cfg config.EffectiveConfig, name string) (jira
 		})
 	}
 	return resolveJiraRouteProfileForTargets("jira-cloud", name, targets)
-}
-
-func filterJiraCloudWorklogsByUserAndWindow(items []jiracloud.Worklog, user jiracloud.User, from, to time.Time) []jiracloud.Worklog {
-	filtered := make([]jiracloud.Worklog, 0)
-	for _, item := range items {
-		startedAt, err := time.Parse("2006-01-02T15:04:05.000-0700", item.Started)
-		if err != nil {
-			continue
-		}
-		startedAt = startedAt.UTC()
-		if startedAt.Before(from.UTC()) || startedAt.After(to.UTC()) {
-			continue
-		}
-		if jiraWorklogAuthorMatchesUser(item.Author, user) {
-			filtered = append(filtered, item)
-		}
-	}
-	return filtered
-}
-
-func hasForeignJiraCloudWorklogs(items []jiracloud.Worklog, user jiracloud.User, from, to time.Time) bool {
-	for _, item := range items {
-		startedAt, err := time.Parse("2006-01-02T15:04:05.000-0700", item.Started)
-		if err != nil {
-			continue
-		}
-		startedAt = startedAt.UTC()
-		if startedAt.Before(from.UTC()) || startedAt.After(to.UTC()) {
-			continue
-		}
-		if !jiraWorklogAuthorMatchesUser(item.Author, user) {
-			return true
-		}
-	}
-	return false
 }

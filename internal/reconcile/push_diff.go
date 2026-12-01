@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/solitus0/workledger/internal/adapter/clockify"
-	"github.com/solitus0/workledger/internal/adapter/jiracloud"
 	"github.com/solitus0/workledger/internal/adapter/jiradatacenter"
 	"github.com/solitus0/workledger/internal/reconcile/model"
 	"github.com/solitus0/workledger/internal/worklogs"
@@ -79,10 +78,10 @@ func buildClockifyScopedRow(entry clockify.TimeEntry, tagsByID map[string]clocki
 	return fallbackClockifyTrashRow(entry, fallbackIssueKey)
 }
 
-func buildJiraDataScopedRows(issueKey string, scope []jiradatacenter.Worklog) []scopedRemoteRow[jiradatacenter.Worklog] {
+func buildJiraScopedRows(issueKey string, scope []jiradatacenter.Worklog) []scopedRemoteRow[jiradatacenter.Worklog] {
 	rows := make([]scopedRemoteRow[jiradatacenter.Worklog], 0, len(scope))
 	for _, item := range scope {
-		row, ok := buildJiraDataScopedRow(issueKey, item)
+		row, ok := buildJiraScopedRow(issueKey, item)
 		if !ok {
 			continue
 		}
@@ -91,37 +90,7 @@ func buildJiraDataScopedRows(issueKey string, scope []jiradatacenter.Worklog) []
 	return rows
 }
 
-func buildJiraDataScopedRow(issueKey string, item jiradatacenter.Worklog) (model.Row, bool) {
-	startedAt, err := time.Parse("2006-01-02T15:04:05.000-0700", item.Started)
-	if err != nil {
-		return model.Row{}, false
-	}
-	description, normalizeErr := worklogs.NormalizeDescription(remoteCommentText(item.Comment))
-	if normalizeErr != nil {
-		description = remoteCommentText(item.Comment)
-	}
-	return model.Row{
-		IssueKey:        issueKey,
-		StartedAtUTC:    startedAt.UTC(),
-		DurationSeconds: item.TimeSpentSeconds,
-		Description:     description,
-		SourceRowID:     item.ID,
-	}, true
-}
-
-func buildJiraCloudScopedRows(issueKey string, scope []jiracloud.Worklog) []scopedRemoteRow[jiracloud.Worklog] {
-	rows := make([]scopedRemoteRow[jiracloud.Worklog], 0, len(scope))
-	for _, item := range scope {
-		row, ok := buildJiraCloudScopedRow(issueKey, item)
-		if !ok {
-			continue
-		}
-		rows = append(rows, scopedRemoteRow[jiracloud.Worklog]{raw: item, row: row})
-	}
-	return rows
-}
-
-func buildJiraCloudScopedRow(issueKey string, item jiracloud.Worklog) (model.Row, bool) {
+func buildJiraScopedRow(issueKey string, item jiradatacenter.Worklog) (model.Row, bool) {
 	startedAt, err := time.Parse("2006-01-02T15:04:05.000-0700", item.Started)
 	if err != nil {
 		return model.Row{}, false

@@ -175,15 +175,7 @@ func (s *Service) executeSavedPushGroups(ctx context.Context, cfg config.Effecti
 					results <- pushGroupResult{err: err}
 					continue
 				}
-				if len(group.items) > 1 {
-					results <- pushGroupResult{outcomes: s.performPushGroup(itemCtx, cfg, group.items, retryScope)}
-					continue
-				}
-				outcomes := make([]pushExecutionOutcome, 0, len(group.items))
-				for _, item := range group.items {
-					outcomes = append(outcomes, s.performPushItem(itemCtx, cfg, item, retryScope))
-				}
-				results <- pushGroupResult{outcomes: outcomes}
+				results <- pushGroupResult{outcomes: s.performPushGroup(itemCtx, cfg, group.items, retryScope)}
 			}
 		}()
 	}
@@ -313,11 +305,10 @@ func (s *Service) performPushGroup(ctx context.Context, cfg config.EffectiveConf
 	if len(items) == 0 {
 		return nil
 	}
-	if len(items) == 1 {
-		return []pushExecutionOutcome{s.performPushItem(ctx, cfg, items[0], retryScope)}
+	merged := items[0]
+	if len(items) > 1 {
+		merged = mergePushGroupItem(items)
 	}
-
-	merged := mergePushGroupItem(items)
 	if retryScope == "uncertain" {
 		reconciledState, message, err := s.reconcileUncertainPushItem(ctx, cfg, merged)
 		if err == nil {
@@ -424,13 +415,14 @@ func buildPushGroupOutcomes(items []PlanItem, base pushExecutionOutcome) []pushE
 	outcomes := make([]pushExecutionOutcome, 0, len(items))
 	for i, item := range items {
 		outcome := pushExecutionOutcome{
-			item:           item,
-			executed:       base.executed,
-			failed:         base.failed,
-			finalState:     base.finalState,
-			attemptMessage: base.attemptMessage,
-			applyMessage:   base.applyMessage,
-			workDone:       applyWorkUnits(item),
+			item:               item,
+			executed:           base.executed,
+			failed:             base.failed,
+			preconditionFailed: base.preconditionFailed,
+			finalState:         base.finalState,
+			attemptMessage:     base.attemptMessage,
+			applyMessage:       base.applyMessage,
+			workDone:           applyWorkUnits(item),
 		}
 		if i == 0 {
 			outcome.trashArchivedCount = base.trashArchivedCount
@@ -447,6 +439,12 @@ func finalizeSuccessfulPushGroup(items []PlanItem, adapterFamily string, pushRes
 		message += " with warnings"
 	}
 
+	if len(items) == 1 {
+		return buildPushGroupOutcomes(items, pushExecutionOutcome{
+			executed: true, finalState: "succeeded", attemptMessage: "push delivery succeeded", applyMessage: message,
+			trashArchivedCount: pushResult.trashArchivedCount, warnings: pushResult.warnings,
+		})
+	}
 	detailsByItem := allocateGroupedPushOutcomeDetails(items, pushResult)
 	outcomes := make([]pushExecutionOutcome, 0, len(items))
 	for _, item := range items {
@@ -536,62 +534,6 @@ func deletedRowMatchesPlanItem(item PlanItem, deletedRow model.Row) bool {
 		}
 	}
 	return false
-}
-
-func (s *Service) performPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, retryScope string) pushExecutionOutcome {
-	outcome := pushExecutionOutcome{
-		item:           item,
-		failed:         false,
-		finalState:     "succeeded",
-		attemptMessage: "push delivery succeeded",
-		applyMessage:   pushApplySuccessMessage(item.TargetAdapterFamily),
-		workDone:       applyWorkUnits(item),
-	}
-
-	if retryScope == "uncertain" {
-		reconciledState, message, err := s.reconcileUncertainPushItem(ctx, cfg, item)
-		if err == nil {
-			switch reconciledState {
-			case "succeeded":
-				outcome.executed = true
-				outcome.attemptMessage = message
-				outcome.applyMessage = message
-				return outcome
-			case "uncertain":
-				outcome.failed = true
-				outcome.finalState = "uncertain"
-				outcome.attemptMessage = message
-				outcome.applyMessage = message
-				return outcome
-			}
-		}
-		if err != nil {
-			outcome.failed = true
-			outcome.finalState = "uncertain"
-			outcome.attemptMessage = err.Error()
-			outcome.applyMessage = err.Error()
-			return outcome
-		}
-	}
-
-	pushResult, err := s.applyPushItem(ctx, cfg, item, []PlanItem{item})
-	if err != nil {
-		outcome.failed = true
-		outcome.finalState = pushFailureState(err, retryScope)
-		outcome.preconditionFailed = errors.Is(err, ErrPrecondition)
-		outcome.attemptMessage = err.Error()
-		outcome.applyMessage = err.Error()
-		outcome.trashArchivedCount = pushResult.trashArchivedCount
-		outcome.warnings = append([]string(nil), pushResult.warnings...)
-		return outcome
-	}
-	if len(pushResult.warnings) > 0 {
-		outcome.applyMessage = outcome.applyMessage + " with warnings"
-	}
-	outcome.executed = true
-	outcome.trashArchivedCount = pushResult.trashArchivedCount
-	outcome.warnings = append([]string(nil), pushResult.warnings...)
-	return outcome
 }
 
 func pushFailureState(err error, retryScope string) string {

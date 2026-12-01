@@ -1970,10 +1970,8 @@ func (s *Service) applyPushItem(ctx context.Context, cfg config.EffectiveConfig,
 	switch item.TargetAdapterFamily {
 	case "clockify":
 		return s.applyClockifyPushItem(ctx, cfg, item, verify)
-	case "jira-cloud":
-		return s.applyJiraCloudPushItem(ctx, cfg, item, verify)
-	case "jira-data-center":
-		return s.applyJiraDataPushItem(ctx, cfg, item, verify)
+	case "jira-cloud", "jira-data-center":
+		return s.applyJiraPushItem(ctx, cfg, item, verify)
 	default:
 		return pushApplyResult{}, fmt.Errorf("unsupported target adapter family %q", item.TargetAdapterFamily)
 	}
@@ -2031,10 +2029,8 @@ func (s *Service) loadCurrentPushScope(ctx context.Context, cfg config.Effective
 	switch item.TargetAdapterFamily {
 	case "clockify":
 		return s.loadCurrentClockifyScope(ctx, cfg, item)
-	case "jira-cloud":
-		return s.loadCurrentJiraCloudScope(ctx, cfg, item)
-	case "jira-data-center":
-		return s.loadCurrentJiraDataScope(ctx, cfg, item)
+	case "jira-cloud", "jira-data-center":
+		return s.loadCurrentJiraScope(ctx, cfg, item)
 	default:
 		return nil, fmt.Errorf("unsupported target adapter family %q", item.TargetAdapterFamily)
 	}
@@ -2070,40 +2066,6 @@ func (s *Service) loadCurrentClockifyScope(ctx context.Context, cfg config.Effec
 	return sortRows(rows), nil
 }
 
-func (s *Service) loadCurrentJiraDataScope(ctx context.Context, cfg config.EffectiveConfig, item PlanItem) ([]model.Row, error) {
-	instance, err := requireJiraDataInstance(cfg, item.TargetAdapterInstance)
-	if err != nil {
-		return nil, err
-	}
-	client := s.newJiraDataClient(instance)
-	user, err := client.CurrentUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-	worklogs, err := client.ListIssueWorklogs(ctx, item.TargetIssue)
-	if err != nil {
-		return nil, err
-	}
-	return sortRows(normalizeJiraDataScope(filterJiraWorklogsByUserAndWindow(worklogs, user, item.WindowFromUTC, item.WindowToUTC))), nil
-}
-
-func (s *Service) loadCurrentJiraCloudScope(ctx context.Context, cfg config.EffectiveConfig, item PlanItem) ([]model.Row, error) {
-	instance, err := requireJiraCloudInstance(cfg, item.TargetAdapterInstance)
-	if err != nil {
-		return nil, err
-	}
-	client := s.newJiraCloudClient(instance)
-	user, err := client.CurrentUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-	worklogs, err := client.ListIssueWorklogs(ctx, item.TargetIssue)
-	if err != nil {
-		return nil, err
-	}
-	return sortRows(normalizeJiraCloudScope(filterJiraCloudWorklogsByUserAndWindow(worklogs, user, item.WindowFromUTC, item.WindowToUTC))), nil
-}
-
 func (s *Service) applyClockifyPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, verify func() error) (pushApplyResult, error) {
 	deps, ok := clockifyDepsFromCtx(ctx)
 	if !ok {
@@ -2124,140 +2086,6 @@ func clockifyCreateIssueTagIfMissing(clockifyCfg *config.ClockifyConfig) bool {
 		return true
 	}
 	return *clockifyCfg.ProjectMapping.CreateIssueTagIfMissing
-}
-
-func (s *Service) applyJiraDataPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, verify func() error) (pushApplyResult, error) {
-	instance, err := requireJiraDataInstance(cfg, item.TargetAdapterInstance)
-	if err != nil {
-		return pushApplyResult{}, err
-	}
-	client := s.newJiraDataClient(instance)
-	user, err := client.CurrentUser(ctx)
-	if err != nil {
-		return pushApplyResult{}, err
-	}
-	worklogs, err := client.ListIssueWorklogs(ctx, item.TargetIssue)
-	if err != nil {
-		return pushApplyResult{}, err
-	}
-	scope := filterJiraWorklogsByUserAndWindow(worklogs, user, item.WindowFromUTC, item.WindowToUTC)
-	result := pushApplyResult{}
-	remove := func(row jiradatacenter.Worklog) error {
-		return client.DeleteWorklog(ctx, item.TargetIssue, row.ID)
-	}
-	scoped := buildJiraDataScopedRows(item.TargetIssue, scope)
-	switch item.PlannedAction {
-	case "create":
-		creates, err := remainingCreateRows(scoped, len(scope), item.Payload)
-		if err != nil {
-			return result, err
-		}
-		if err := verify(); err != nil {
-			return result, err
-		}
-		for _, row := range creates {
-			if _, err := client.CreateWorklog(ctx, item.TargetIssue, row); err != nil {
-				return result, err
-			}
-		}
-	case "replace":
-		deleteRows, createRows, err := reviewedReplacement(item, scoped, len(scope))
-		if err != nil {
-			return result, err
-		}
-		if err := verify(); err != nil {
-			return result, err
-		}
-		if err := deleteReviewedRows(ctx, s, item, deleteRows, &result, remove); err != nil {
-			return result, err
-		}
-		for _, row := range createRows {
-			if _, err := client.CreateWorklog(ctx, item.TargetIssue, row); err != nil {
-				return result, err
-			}
-		}
-	case "delete":
-		deletedRows := scopedRemoteRowValues(scoped)
-		if err := validateReviewedDeletes(item, deletedRows, len(scope)); err != nil {
-			return result, err
-		}
-		if err := verify(); err != nil {
-			return result, err
-		}
-		if err := deleteReviewedRows(ctx, s, item, scoped, &result, remove); err != nil {
-			return result, err
-		}
-	default:
-		return pushApplyResult{}, fmt.Errorf("unsupported push action %q", item.PlannedAction)
-	}
-	return result, nil
-}
-
-func (s *Service) applyJiraCloudPushItem(ctx context.Context, cfg config.EffectiveConfig, item PlanItem, verify func() error) (pushApplyResult, error) {
-	instance, err := requireJiraCloudInstance(cfg, item.TargetAdapterInstance)
-	if err != nil {
-		return pushApplyResult{}, err
-	}
-	client := s.newJiraCloudClient(instance)
-	user, err := client.CurrentUser(ctx)
-	if err != nil {
-		return pushApplyResult{}, err
-	}
-	worklogs, err := client.ListIssueWorklogs(ctx, item.TargetIssue)
-	if err != nil {
-		return pushApplyResult{}, err
-	}
-	scope := filterJiraCloudWorklogsByUserAndWindow(worklogs, user, item.WindowFromUTC, item.WindowToUTC)
-	result := pushApplyResult{}
-	remove := func(row jiracloud.Worklog) error {
-		return client.DeleteWorklog(ctx, item.TargetIssue, row.ID)
-	}
-	scoped := buildJiraCloudScopedRows(item.TargetIssue, scope)
-	switch item.PlannedAction {
-	case "create":
-		creates, err := remainingCreateRows(scoped, len(scope), item.Payload)
-		if err != nil {
-			return result, err
-		}
-		if err := verify(); err != nil {
-			return result, err
-		}
-		for _, row := range creates {
-			if _, err := client.CreateWorklog(ctx, item.TargetIssue, row); err != nil {
-				return result, err
-			}
-		}
-	case "replace":
-		deleteRows, createRows, err := reviewedReplacement(item, scoped, len(scope))
-		if err != nil {
-			return result, err
-		}
-		if err := verify(); err != nil {
-			return result, err
-		}
-		if err := deleteReviewedRows(ctx, s, item, deleteRows, &result, remove); err != nil {
-			return result, err
-		}
-		for _, row := range createRows {
-			if _, err := client.CreateWorklog(ctx, item.TargetIssue, row); err != nil {
-				return result, err
-			}
-		}
-	case "delete":
-		deletedRows := scopedRemoteRowValues(scoped)
-		if err := validateReviewedDeletes(item, deletedRows, len(scope)); err != nil {
-			return result, err
-		}
-		if err := verify(); err != nil {
-			return result, err
-		}
-		if err := deleteReviewedRows(ctx, s, item, scoped, &result, remove); err != nil {
-			return result, err
-		}
-	default:
-		return pushApplyResult{}, fmt.Errorf("unsupported push action %q", item.PlannedAction)
-	}
-	return result, nil
 }
 
 func (s *Service) insertPlan(ctx context.Context, plan Plan) error {
@@ -2659,24 +2487,7 @@ func sumRows(items []model.Row) int {
 	return total
 }
 
-func normalizeJiraDataScope(items []jiradatacenter.Worklog) []model.Row {
-	rows := make([]model.Row, 0, len(items))
-	for _, item := range items {
-		startedAt, err := time.Parse("2006-01-02T15:04:05.000-0700", item.Started)
-		if err != nil {
-			continue
-		}
-		rows = append(rows, model.Row{
-			StartedAtUTC:    startedAt.UTC(),
-			DurationSeconds: item.TimeSpentSeconds,
-			Description:     remoteCommentText(item.Comment),
-			SourceRowID:     item.ID,
-		})
-	}
-	return rows
-}
-
-func normalizeJiraCloudScope(items []jiracloud.Worklog) []model.Row {
+func normalizeJiraScope(items []jiradatacenter.Worklog) []model.Row {
 	rows := make([]model.Row, 0, len(items))
 	for _, item := range items {
 		startedAt, err := time.Parse("2006-01-02T15:04:05.000-0700", item.Started)
