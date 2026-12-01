@@ -278,8 +278,12 @@ func (m model) applyWorklogMarksChecked(msg worklogMarksCheckedMsg) (tea.Model, 
 	return m, nil
 }
 
+func (m model) canOpenWorklogAssignment() bool {
+	return len(m.worklogMarks) > 0 && !m.worklogLoading
+}
+
 func (m model) openWorklogAssignment() (tea.Model, tea.Cmd) {
-	if len(m.worklogMarks) == 0 || m.worklogLoading {
+	if !m.canOpenWorklogAssignment() {
 		return m, nil
 	}
 	m.worklogRange = nil
@@ -324,6 +328,10 @@ func (m model) applyWorklogAssignmentLoaded(msg worklogAssignmentLoadedMsg) (tea
 	return m, m.loadWorklogAssignmentSuggestions()
 }
 
+func (state worklogAssignmentState) canSubmit() bool {
+	return !state.saving && !state.loading && !state.stale
+}
+
 func (m model) updateWorklogAssignment(msg tea.Msg) (tea.Model, tea.Cmd) {
 	s := m.worklogAssignment
 	if s == nil || s.saving {
@@ -341,7 +349,7 @@ func (m model) updateWorklogAssignment(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+k":
 			return m, m.openIssuePicker()
 		case "enter", "ctrl+s":
-			if s.loading || s.stale {
+			if !s.canSubmit() {
 				return m, nil
 			}
 			issue := strings.ToUpper(strings.TrimSpace(s.input.Value()))

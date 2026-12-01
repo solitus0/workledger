@@ -206,6 +206,10 @@ func (m *model) moveIssueSelection(delta int) {
 	m.restoreIssueSelection("")
 }
 
+func (m model) issueListReady() bool {
+	return !m.issuesLoading && m.issuesErr == ""
+}
+
 func (m model) updateIssues(key string) (tea.Model, tea.Cmd) {
 	if key == "y" {
 		return m.copyIssueKeys()
@@ -258,13 +262,13 @@ func (m model) updateIssues(key string) (tea.Model, tea.Cmd) {
 	case "s":
 		m.openIssueSort()
 	case "a":
-		if m.issuesLoading || m.issuesErr != "" {
+		if !m.issueListReady() {
 			return m, nil
 		}
 		cmd := m.openIssueForm(nil)
 		return m, cmd
 	case "e":
-		if m.issuesLoading || m.issuesErr != "" {
+		if !m.issueListReady() {
 			return m, nil
 		}
 		if item := m.selectedIssue(); item != nil {

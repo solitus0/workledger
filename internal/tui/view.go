@@ -183,7 +183,8 @@ func (m model) planRailCounts() (unapplied, failed, uncertain int) {
 }
 
 func (m model) renderWorkspace(width, height int) string {
-	if m.actions != nil || m.overlay != noOverlay {
+	kind := m.inputInteraction()
+	if kind == interactionHelp || kind == interactionConfirmation {
 		background := m
 		background.actions = nil
 		if m.actions == nil {
@@ -217,13 +218,12 @@ func (m model) renderWorkspace(width, height int) string {
 		modal := m.boxWithBorder(text, modalWidth, modalHeight, color)
 		return lipgloss.NewCompositor(lipgloss.NewLayer(base), lipgloss.NewLayer(modal).X((width-modalWidth)/2).Y((height-modalHeight)/2).Z(1)).Render()
 	}
-	if m.move != nil {
+	switch kind {
+	case interactionMove:
 		return m.renderMove(width, height)
-	}
-	if m.issuePicker != nil {
+	case interactionIssuePicker:
 		return m.renderIssuePicker(width, height)
-	}
-	if m.presetPicker != nil {
+	case interactionPresetPicker:
 		return m.renderPresetPicker(width, height)
 	}
 	if m.activeTab == statusTab {
@@ -347,14 +347,16 @@ func deleteSelectionDuration(items []worklogs.LocalWorklog) int {
 }
 
 func (m model) renderFooter(width int) string {
-	primary := m.idleHints()
+	actions := m.commandActions()
+	primary := m.idleHints(actions)
+	kind, saving := m.inputInteraction(), m.savingLabel()
 	var secondary []actionHint
 	switch {
-	case m.actions != nil:
+	case kind == interactionHelp:
 		primary = []actionHint{{"↑/↓", "Select"}, {"Enter", "Run action"}, {"Esc", "Close"}}
 		secondary = []actionHint{{"Type", "Filter actions"}}
-	case m.savingLabel() != "":
-		primary = []actionHint{{"", m.savingLabel()}}
+	case saving != "":
+		primary = []actionHint{{"", saving}}
 	case m.overlay == detailsOverlay:
 		primary = []actionHint{{"↑/↓", "Scroll"}, {"PgUp/PgDn", "Page"}, {"Enter / Esc", "Close details"}}
 		secondary = nil
@@ -364,7 +366,10 @@ func (m model) renderFooter(width int) string {
 	case m.overlay == worklogAssignmentOverlay:
 		primary = []actionHint{{"Ctrl+K", "Find issue"}, {"Tab", "Accept suggestion"}, {"Enter", "Assign"}, {"Esc", "Cancel"}}
 		if m.issuePicker != nil {
-			primary = []actionHint{{"Ctrl+T", "Search mode"}, {"↑/↓", "Choose"}, {"PgUp/PgDn", "Page"}, {"Enter", "Use issue"}, {"Esc", "Back"}}
+			primary = []actionHint{{"/", "Find"}, {"Ctrl+T", "Search mode"}, {"↑/↓", "Choose"}, {"PgUp/PgDn", "Page"}, {"Enter", "Use issue"}, {"Esc", "Back"}}
+			if m.issuePicker.searching && !m.issuePicker.detailFocus {
+				primary[0] = actionHint{"Type", "Filter issues"}
+			}
 		}
 		secondary = nil
 	case m.overlay == epicAssignmentOverlay:
@@ -378,10 +383,10 @@ func (m model) renderFooter(width int) string {
 	case m.confirmationOverlayOpen():
 		primary = []actionHint{{"y / Enter", m.confirmationAction()}, {"n / Esc", "Cancel"}}
 		secondary = nil
-	case m.move != nil:
+	case kind == interactionMove:
 		primary = []actionHint{{"↑/↓", "Position"}, {"Ctrl+S", "Save"}, {"r", "Refresh positions"}, {"Esc", "Cancel"}}
 		secondary = nil
-	case m.issuePicker != nil:
+	case kind == interactionIssuePicker:
 		primary = []actionHint{{"↑/↓", "Select"}, {"PgUp/PgDn", "Page"}, {"Enter", "Choose"}, {"Esc", "Close"}}
 		if m.issuePicker.detailFocus {
 			primary[0].label = "Scroll"
@@ -390,25 +395,25 @@ func (m model) renderFooter(width int) string {
 		if m.issuePicker.searching && !m.issuePicker.detailFocus {
 			secondary[0] = actionHint{"Type", "Filter issues"}
 		}
-	case m.presetPicker != nil:
+	case kind == interactionPresetPicker:
 		primary = []actionHint{{"↑/↓", "Select"}, {"Enter", "Choose"}, {"Esc", "Cancel"}}
 		secondary = []actionHint{{"/", "Find"}, {"PgUp/PgDn", "Page"}, {"Home/End", "Edge"}}
 		if m.presetPicker.searching {
 			secondary[0] = actionHint{"Type", "Filter presets"}
 		}
-	case m.presetForm != nil:
+	case kind == interactionPresetForm:
 		primary = []actionHint{{"Ctrl+S", "Save"}, {"Esc", "Cancel"}, {"Tab", "Fields"}, {"F2", "Details"}}
 		secondary = nil
-	case m.issueForm != nil:
+	case kind == interactionIssueForm:
 		primary = []actionHint{{"Ctrl+S", "Save"}, {"Esc", "Cancel"}, {"Tab", "Fields"}, {"F2", "Details"}}
 		secondary = nil
-	case m.planOperation != nil:
+	case kind == interactionPlanOperation:
 		primary = []actionHint{{"Esc", "Cancel operation"}, {"Ctrl+C", "Interrupt"}}
 		secondary = nil
-	case m.planForm != nil:
+	case kind == interactionPlanForm:
 		primary = []actionHint{{"Enter", "Inspect"}, {"Esc", "Cancel"}, {"p", "Push"}, {"u", "Pull"}, {"d/w/c", "Window"}}
 		secondary = []actionHint{{"x", "Target"}, {"v", "Profile"}, {"Tab", "Dates"}, {"F2", "Details"}}
-	case m.form != nil:
+	case kind == interactionWorklogForm:
 		primary = []actionHint{{"Ctrl+S", "Save"}, {"Esc", "Cancel"}}
 		secondary = []actionHint{{"F2", "Preview"}}
 		if m.form.focus == descriptionField {
@@ -446,16 +451,16 @@ func (m model) renderFooter(width int) string {
 		if m.canOpenFormIssuePicker() {
 			secondary = append(secondary, actionHint{"Ctrl+K", "Issues"})
 		}
-	case m.worklogFilter != nil && m.worklogFilter.editing && m.activeTab == worklogsTab && m.isWorklogList():
+	case kind == interactionWorklogSearch:
 		primary = []actionHint{{"Type", "Filter worklogs"}, {"↑/↓", "Select"}, {"Enter", "Browse results"}, {"Esc", "Clear filter"}}
 		secondary = nil
-	case m.issueSearch != nil && m.issueSearch.editing && m.activeTab == issuesTab && m.issueView == issueListView:
+	case kind == interactionIssueSearch:
 		primary = []actionHint{{"Ctrl+T", "Search mode"}, {"↑/↓ PgUp/Dn", "Select"}, {"Tab", "Inspector"}, {"Enter", "Browse"}, {"Esc", "Clear filter"}}
 		if m.selectedIssue() == nil {
 			primary[2].label = "Pane"
 		}
 		secondary = nil
-	case m.epicSearch != nil && m.epicSearch.editing && m.activeTab == issuesTab && m.issueView == epicListView:
+	case kind == interactionEpicSearch:
 		primary = []actionHint{{"Type", "Filter epic names"}, {"↑/↓ PgUp/Dn", "Select"}, {"Enter", "Browse results"}, {"Esc", "Clear filter"}}
 		secondary = nil
 	case m.focus == focusIssueHistory || m.focus == focusIssueMetadata:
@@ -467,7 +472,7 @@ func (m model) renderFooter(width int) string {
 	case m.focus == focusRail:
 		primary = []actionHint{{"↑/↓", "Workspace"}, {"Enter / Tab", "Open"}, {"?", "Actions"}, {"q", "Quit"}}
 	}
-	primary = m.availableHints(append(primary, secondary...))
+	primary = m.availableHints(actions, append(primary, secondary...))
 	if m.form != nil && width <= minimumWidth && m.actions == nil {
 		for index := range primary {
 			hint := &primary[index]

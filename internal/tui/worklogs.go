@@ -7,6 +7,14 @@ import (
 	"github.com/solitus0/workledger/internal/worklogs"
 )
 
+func (m model) canStepWorklogDate() bool {
+	return m.worklogView != unassignedWorklogView
+}
+
+func (m model) canOpenMove() bool {
+	return !m.worklogLoading && m.selectedWorklog() != nil
+}
+
 func (m model) updateWorklogs(key string) (tea.Model, tea.Cmd) {
 	if m.workspace == nil {
 		return m, nil
@@ -92,23 +100,19 @@ func (m model) updateWorklogs(key string) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		m.moveWorklogSelection(1)
 		return m, m.startIssueTotalLoad()
-	case "left", "h":
-		if m.worklogView == unassignedWorklogView {
+	case "left", "h", "right", "l":
+		if !m.canStepWorklogDate() {
 			return m, nil
 		}
-		m.selectedDate = m.selectedDate.AddDate(0, 0, -1)
-		return m, m.refreshCmd(refreshDateData)
-	case "right", "l":
-		if m.worklogView == unassignedWorklogView {
-			return m, nil
+		days := 1
+		if key == "left" || key == "h" {
+			days = -1
 		}
-		m.selectedDate = m.selectedDate.AddDate(0, 0, 1)
+		m.selectedDate = m.selectedDate.AddDate(0, 0, days)
 		return m, m.refreshCmd(refreshDateData)
 	case "M":
-		if !m.worklogLoading {
-			if selected := m.selectedWorklog(); selected != nil {
-				return m, m.openMove(*selected)
-			}
+		if m.canOpenMove() {
+			return m, m.openMove(*m.selectedWorklog())
 		}
 	case "e":
 		if selected := m.selectedWorklog(); selected != nil {

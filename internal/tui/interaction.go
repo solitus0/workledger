@@ -7,6 +7,80 @@ import (
 	"github.com/solitus0/workledger/internal/worklogs"
 )
 
+// The Actions menu observes the interaction underneath it. Keyboard and paste
+// route to the foreground interaction, while results still reach the model.
+func (m model) inputInteraction() interactionKind {
+	if m.actions != nil {
+		return interactionHelp
+	}
+	return m.underlyingInteraction()
+}
+
+func (m model) underlyingInteraction() interactionKind {
+	if kind := m.interactionState.underlyingKind(); kind != interactionIdle {
+		return kind
+	}
+	switch m.activeTab {
+	case worklogsTab:
+		if m.isWorklogList() && m.worklogFilter != nil && m.worklogFilter.editing {
+			return interactionWorklogSearch
+		}
+	case issuesTab:
+		if m.issueView == issueListView && m.issueSearch != nil && m.issueSearch.editing {
+			return interactionIssueSearch
+		}
+		if m.issueView == epicListView && m.epicSearch != nil && m.epicSearch.editing {
+			return interactionEpicSearch
+		}
+	}
+	return interactionIdle
+}
+
+func (m model) dispatchInteraction(kind interactionKind, msg tea.Msg, key string) (tea.Model, tea.Cmd) {
+	switch kind {
+	case interactionHelp:
+		return m.updateActions(msg)
+	case interactionConfirmation:
+		switch m.overlay {
+		case worklogAssignmentOverlay:
+			return m.updateWorklogAssignment(msg)
+		case epicAssignmentOverlay:
+			return m.updateEpicAssignment(msg)
+		default:
+			if key != "" {
+				return m.updateOverlay(key)
+			}
+		}
+	case interactionPresetPicker:
+		return m.updatePresetPicker(msg)
+	case interactionIssuePicker:
+		return m.updateIssuePicker(msg)
+	case interactionPresetForm:
+		return m.updatePresetForm(msg)
+	case interactionIssueForm:
+		return m.updateIssueForm(msg)
+	case interactionPlanForm:
+		return m.updatePlanForm(msg)
+	case interactionPlanOperation:
+		if key != "" {
+			return m.updatePlans(key)
+		}
+	case interactionMove:
+		if key != "" {
+			return m.updateMove(key)
+		}
+	case interactionWorklogForm:
+		return m.updateForm(msg)
+	case interactionWorklogSearch:
+		return m.updateWorklogFilter(msg)
+	case interactionIssueSearch:
+		return m.updateIssueSearch(msg)
+	case interactionEpicSearch:
+		return m.updateEpicSearch(msg)
+	}
+	return m, nil
+}
+
 func (m model) updateOverlay(key string) (tea.Model, tea.Cmd) {
 	if m.overlay == issueSortOverlay {
 		return m.updateIssueSort(key)

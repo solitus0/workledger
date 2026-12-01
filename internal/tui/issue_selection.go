@@ -240,8 +240,12 @@ func (m model) issueSelectionLabel() string {
 	return label
 }
 
+func (m model) canOpenEpicAssignment() bool {
+	return len(m.issueMarks) > 0 && m.issueListReady()
+}
+
 func (m model) openEpicAssignment() (tea.Model, tea.Cmd) {
-	if len(m.issueMarks) == 0 || m.issuesLoading || m.issuesErr != "" {
+	if !m.canOpenEpicAssignment() {
 		return m, nil
 	}
 	input := textinput.New()

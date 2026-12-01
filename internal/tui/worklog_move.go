@@ -62,6 +62,13 @@ func (m model) applyMovePreview(msg movePreviewMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (state moveState) canSave() bool {
+	return !state.saving && !state.loading && !state.destination.Equal(state.preview.Source.StartedAtUTC) &&
+		slices.ContainsFunc(state.preview.Positions, func(position time.Time) bool {
+			return position.Equal(state.destination)
+		})
+}
+
 func (m model) updateMove(key string) (tea.Model, tea.Cmd) {
 	if m.move.saving {
 		return m, nil
@@ -115,7 +122,7 @@ func (m model) updateMove(key string) (tea.Model, tea.Cmd) {
 			m.setNotice(noticeInfo, "choose a different position")
 			return m, nil
 		}
-		if !slices.ContainsFunc(m.move.preview.Positions, func(t time.Time) bool { return t.Equal(m.move.destination) }) {
+		if !m.move.canSave() {
 			return m, nil
 		}
 		m.move.saving = true

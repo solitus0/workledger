@@ -45,13 +45,13 @@ func (m model) commandActions() []commandAction {
 			add("V", "V", "Start or finish range unselection")
 			add("ctrl+a", "Ctrl+A", "Select all matching worklogs")
 			add("esc", "Esc", "Finish range, clear marks, or clear filter")
-			if len(m.worklogMarks) > 0 && !m.worklogLoading {
+			if m.canOpenWorklogAssignment() {
 				add("b", "b", "Assign issue to selected worklogs")
 			}
 			if m.selectedWorklog() != nil {
 				add("enter", "Enter", "Worklog details")
 				add("e", "e", "Edit worklog")
-				if !m.worklogLoading {
+				if m.canOpenMove() {
 					add("M", "M", "Move worklog")
 				}
 				add("D", "D", "Move worklog to trash")
@@ -99,7 +99,7 @@ func (m model) commandActions() []commandAction {
 				add("esc", "Esc", "Clear epic filter")
 			}
 		} else {
-			if !m.issuesLoading && m.issuesErr == "" {
+			if m.issueListReady() {
 				add("a", "a", "Add issue")
 			}
 			add("/", "/", "Find issues")
@@ -111,17 +111,17 @@ func (m model) commandActions() []commandAction {
 				add("V", "V", "Start or finish range unselection")
 				add("ctrl+a", "Ctrl+A", "Select all matching issues")
 			}
-			if m.issuePull == nil && m.workspace.issuePuller != nil && (len(m.issueMarks) > 0 || m.selectedIssue() != nil) && !m.issuesLoading && m.issuesErr == "" {
+			if m.canStartIssuePull() {
 				add("R", "Shift+R", "Pull Jira titles and estimates")
 			}
-			if len(m.issueMarks) > 0 && !m.issuesLoading && m.issuesErr == "" {
+			if m.canOpenEpicAssignment() {
 				add("b", "b", "Assign epic to selected issues")
 			}
 			if m.canCopyIssueKeys() {
 				add("y", "y", "Copy selected issue keys")
 			}
 			if m.selectedIssue() != nil {
-				if !m.issuesLoading && m.issuesErr == "" {
+				if m.issueListReady() {
 					add("e", "e", "Edit issue metadata")
 				}
 			}
@@ -175,9 +175,11 @@ func (m model) commandActions() []commandAction {
 	}
 	add("up", "↑", "Select previous")
 	add("down", "↓", "Select next")
-	if m.activeTab == worklogsTab || m.activeTab == trashTab || (m.activeTab == plansTab && m.plan == nil) {
-		add("h", "h / ←", "Previous date or period")
-		add("l", "l / →", "Next date or period")
+	if m.workspace != nil && (m.activeTab == worklogsTab || m.activeTab == trashTab || (m.activeTab == plansTab && m.plan == nil)) {
+		if m.activeTab != worklogsTab || m.canStepWorklogDate() {
+			add("h", "h / ←", "Previous date or period")
+			add("l", "l / →", "Next date or period")
+		}
 		add("t", "t", "Today")
 	}
 	add("r", "r", "Refresh current view")
@@ -193,7 +195,7 @@ func (m model) commandActions() []commandAction {
 
 type actionHint struct{ chord, label string }
 
-func (m model) idleHints() (primary []actionHint) {
+func (m model) idleHints(actions []commandAction) (primary []actionHint) {
 	primary = []actionHint{{"↑/↓", "Select"}}
 	keys := []string{}
 	switch m.activeTab {
@@ -275,7 +277,7 @@ func (m model) idleHints() (primary []actionHint) {
 			continue
 		}
 		seen[key] = true
-		for _, action := range m.commandActions() {
+		for _, action := range actions {
 			if action.key == key {
 				primary = append(primary, actionHint{action.chord, labels[key]})
 				break
@@ -297,9 +299,9 @@ func (m model) idleHints() (primary []actionHint) {
 
 // Availability comes from the same live command list as searchable Actions.
 // Footer grouping and short labels are presentation, never a second guard set.
-func (m model) availableHints(hints []actionHint) []actionHint {
+func (m model) availableHints(actions []commandAction, hints []actionHint) []actionHint {
 	allowed := map[string]bool{}
-	for _, a := range m.commandActions() {
+	for _, a := range actions {
 		allowed[a.key] = true
 		allowed[a.chord] = true
 	}

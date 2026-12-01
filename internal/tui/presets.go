@@ -367,6 +367,10 @@ func (m *model) filterPresetPicker() {
 	m.presetPicker.selected = min(maximum, max(0, m.presetPicker.selected))
 }
 
+func (picker presetPickerState) hasSelection() bool {
+	return picker.selected >= 0 && picker.selected < len(picker.items)
+}
+
 func (m model) updatePresetPicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 	key, isKey := msg.(tea.KeyPressMsg)
 	if isKey {
@@ -418,7 +422,7 @@ func (m model) updatePresetPicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		case "enter":
 			index := m.presetPicker.selected
-			if index >= 0 && index < len(m.presetPicker.items) {
+			if m.presetPicker.hasSelection() {
 				item := m.presetPicker.items[index]
 				m.presetPicker = nil
 				return m, m.openAddFromPreset(item)

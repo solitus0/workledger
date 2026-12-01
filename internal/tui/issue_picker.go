@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -197,6 +198,53 @@ func (m model) applyIssueDescriptionsResult(msg issueDescriptionsResultMsg) (tea
 	return m, nil
 }
 
+func (m model) issuePickerAllows(key string) bool {
+	picker := m.issuePicker
+	switch key {
+	case "/":
+		return !picker.searching || picker.detailFocus
+	case "enter":
+		return !picker.loading && picker.selected >= 0 && picker.selected < len(picker.items)
+	case "tab":
+		return m.worklogAssignment == nil
+	case "pgup":
+		return picker.detailFocus || picker.page > 0
+	case "pgdown":
+		return picker.detailFocus || picker.hasMore
+	default:
+		return true
+	}
+}
+
+func (m model) issuePickerActions() []commandAction {
+	picker := m.issuePicker
+	previous, next := "Previous item", "Next item"
+	if picker.detailFocus {
+		previous, next = "Scroll worklog history up", "Scroll worklog history down"
+	}
+	choose, closePicker := "Choose selected issue", "Close picker"
+	if m.worklogAssignment != nil {
+		choose, closePicker = "Use selected issue", "Return to assignment"
+	}
+	if picker.searching {
+		closePicker = "Clear search and browse"
+	}
+	actions := []commandAction{
+		{"up", "↑", previous},
+		{"down", "↓", next},
+		{"pgup", "PgUp", "Previous page"},
+		{"pgdown", "PgDn", "Next page"},
+		{"/", "/", "Find issues"},
+		{"ctrl+t", "Ctrl+T", "Cycle key, description, or title search"},
+		{"tab", "Tab", "Switch issues or worklogs pane"},
+		{"enter", "Enter", choose},
+		{"esc", "Esc", closePicker},
+	}
+	return slices.DeleteFunc(actions, func(action commandAction) bool {
+		return !m.issuePickerAllows(action.key)
+	})
+}
+
 func (m model) updateIssuePicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
@@ -205,7 +253,7 @@ func (m model) updateIssuePicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 	picker := m.issuePicker
 	switch key.String() {
 	case "/":
-		if !picker.searching || picker.detailFocus {
+		if m.issuePickerAllows("/") {
 			picker.searching = true
 			picker.detailFocus = false
 			return m, picker.input.Focus()
@@ -239,7 +287,7 @@ func (m model) updateIssuePicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.issuePicker = nil
 		return m, nil
 	case "tab":
-		if m.worklogAssignment != nil {
+		if !m.issuePickerAllows("tab") {
 			return m, nil
 		}
 		picker.detailFocus = !picker.detailFocus
@@ -275,7 +323,7 @@ func (m model) updateIssuePicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if picker.detailFocus {
 			return m.scrollIssuePickerDetails(-m.issueDetailVisibleRows())
 		}
-		if picker.page > 0 {
+		if m.issuePickerAllows("pgup") {
 			picker.selectLast = false
 			return m, m.loadIssuePickerPage(picker.page-1, false)
 		}
@@ -284,13 +332,13 @@ func (m model) updateIssuePicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if picker.detailFocus {
 			return m.scrollIssuePickerDetails(m.issueDetailVisibleRows())
 		}
-		if picker.hasMore {
+		if m.issuePickerAllows("pgdown") {
 			picker.selectLast = false
 			return m, m.loadIssuePickerPage(picker.page+1, false)
 		}
 		return m, nil
 	case "enter":
-		if picker.loading || picker.selected < 0 || picker.selected >= len(picker.items) {
+		if !m.issuePickerAllows("enter") {
 			return m, nil
 		}
 		issue := picker.items[picker.selected].IssueKey

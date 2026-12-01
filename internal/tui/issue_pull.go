@@ -24,8 +24,13 @@ type issuePullResultMsg struct {
 	result     issues.PullResult
 }
 
+func (m model) canStartIssuePull() bool {
+	return m.issuePull == nil && m.workspace != nil && m.workspace.issuePuller != nil &&
+		m.issueListReady() && (len(m.issueMarks) > 0 || m.selectedIssueKey() != "")
+}
+
 func (m model) startIssuePull() (tea.Model, tea.Cmd) {
-	if m.issuePull != nil || m.workspace == nil || m.workspace.issuePuller == nil || m.issuesLoading || m.issuesErr != "" {
+	if !m.canStartIssuePull() {
 		return m, nil
 	}
 	keys := m.markedIssueKeys()

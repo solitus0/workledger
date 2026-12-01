@@ -279,3 +279,66 @@ func TestCompletedOperationDoesNotResurrectItsWindowAfterHelp(t *testing.T) {
 		t.Fatal("closing help resurrected a finished operation")
 	}
 }
+
+func TestAssignmentPickerSharesFindAndSelectionAvailability(t *testing.T) {
+	m, _ := assignmentFixture(t)
+	m = sendIssueKey(m, "ctrl+a")
+	next, setup := m.Update(actionKey("b"))
+	m = settleAssignment(t, next.(model), setup)
+	m = sendIssueKey(m, "ctrl+k")
+	m = sendIssueKey(m, "esc") // Return to browsing while its first page loads.
+	if m.issuePicker == nil || m.issuePicker.searching || !m.issuePicker.loading {
+		t.Fatal("expected a loading picker in browse mode")
+	}
+	footer := stripANSI(m.renderFooter(m.width))
+	if !strings.Contains(footer, "/ Find") || strings.Contains(footer, "Use issue") {
+		t.Fatalf("incorrect loading picker actions: %s", footer)
+	}
+	m = sendIssueKey(m, "enter")
+	if m.issuePicker == nil {
+		t.Fatal("Enter accepted a loading issue selection")
+	}
+	m = sendIssueKey(m, "?")
+	m.actions.input.SetValue("Use selected issue")
+	if len(m.matchingActions()) != 0 {
+		t.Fatal("Actions offered to use a loading selection")
+	}
+	m.actions.input.SetValue("Find issues")
+	if len(m.matchingActions()) != 1 {
+		t.Fatal("Find is unavailable in assignment picker Actions")
+	}
+	m = sendIssueKey(m, "enter")
+	if m.actions != nil || m.issuePicker == nil || !m.issuePicker.searching {
+		t.Fatal("Actions did not start the same search as the slash key")
+	}
+	m = settleAssignment(t, m, m.issuePickerCmd())
+	if len(m.issuePicker.items) == 0 {
+		t.Fatal("expected loaded issues")
+	}
+	selected := m.issuePicker.items[m.issuePicker.selected].IssueKey
+	m = sendIssueKey(m, "?")
+	m.actions.input.SetValue("Use selected issue")
+	if len(m.matchingActions()) != 1 {
+		t.Fatal("Actions did not offer to use the loaded selection")
+	}
+	m = sendIssueKey(m, "enter")
+	if m.issuePicker != nil || m.worklogAssignment.input.Value() != selected {
+		t.Fatal("Actions did not return the selected issue to assignment")
+	}
+}
+
+func TestAllDatesUnassignedHasNoPeriodNavigationAction(t *testing.T) {
+	m, _ := assignmentFixture(t)
+	date := m.selectedDate
+	for _, key := range []string{"h", "l"} {
+		next, cmd := m.Update(actionKey(key))
+		if !next.(model).selectedDate.Equal(date) || cmd != nil {
+			t.Fatalf("%s changed the All-dates view", key)
+		}
+	}
+	m = sendIssueKey(m, "?")
+	m.actions.input.SetValue("date or period")
+	if len(m.matchingActions()) != 0 {
+		t.Fatal("All-dates Unassigned advertised unused period navigation")
+	}
+}

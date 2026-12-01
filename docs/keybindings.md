@@ -47,6 +47,8 @@ In Month, left/right changes the selected date, up/down changes it by a week, an
 
 The Day and Unassigned action bars prioritize Add, Edit, Details, Find and Mark. Move, trash, presets, view switching and other shortcuts remain available through searchable Actions and their direct keys. Marking records exposes batch controls.
 
+For a marked batch, open assignment with `b` and the issue picker with `Ctrl+K`. Once the picker has loaded a selection, Enter fills the assignment field. Use Esc to return from search to browsing, and `/` or **Find issues** in Actions to search again.
+
 Marked IDs survive dates, filters, and refresh. `Esc` finishes a range, then clears marks, then clears a filter. See the displayed count for selections outside the visible list.
 
 ## Worklog forms and Move

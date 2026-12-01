@@ -45,9 +45,11 @@ func (m model) dialogActions() (string, []commandAction) {
 		add("esc", "Esc", "Cancel")
 		add("f2", "F2", "Full draft details and validation")
 	}
-	switch {
-	case m.savingLabel() != "":
+	if m.savingLabel() != "" {
 		return "Saving", nil
+	}
+	kind := m.underlyingInteraction()
+	switch {
 	case m.overlay == detailsOverlay:
 		add("up", "↑", "Scroll up")
 		add("down", "↓", "Scroll down")
@@ -62,21 +64,16 @@ func (m model) dialogActions() (string, []commandAction) {
 		add("esc", "Esc", "Cancel")
 		return "Sort", actions
 	case m.overlay == worklogAssignmentOverlay:
-		if m.worklogAssignment != nil && !m.worklogAssignment.saving {
+		if m.worklogAssignment != nil {
 			if m.issuePicker != nil {
-				rows()
-				pages()
-				add("ctrl+t", "Ctrl+T", "Cycle key, description, or title search")
-				add("enter", "Enter", "Use selected issue")
-				add("esc", "Esc", "Clear search or return to assignment")
-			} else {
-				add("ctrl+k", "Ctrl+K", "Find issue")
-				add("tab", "Tab", "Accept suggestion")
-				if !m.worklogAssignment.stale {
-					add("enter", "Enter", "Assign issue")
-				}
-				add("esc", "Esc", "Cancel")
+				return "Assign issue", m.issuePickerActions()
 			}
+			add("ctrl+k", "Ctrl+K", "Find issue")
+			add("tab", "Tab", "Accept suggestion")
+			if m.worklogAssignment.canSubmit() {
+				add("enter", "Enter", "Assign issue")
+			}
+			add("esc", "Esc", "Cancel")
 		}
 		return "Assign issue", actions
 	case m.overlay == epicAssignmentOverlay:
@@ -88,46 +85,26 @@ func (m model) dialogActions() (string, []commandAction) {
 			add("esc", "Esc", "Cancel")
 		}
 		return "Assign epic", actions
-	case m.overlay != noOverlay:
+	case kind == interactionConfirmation:
 		copy, _ := m.overlayContent()
 		add("enter", "Enter", m.confirmationAction())
 		add("y", "y", m.confirmationAction())
 		add("esc", "Esc", "Cancel")
 		add("n", "n", "Cancel")
 		return copy.title, actions
-	case m.planOperation != nil:
+	case kind == interactionPlanOperation:
 		add("esc", "Esc", "Cancel operation")
 		return "Plan operation", actions
-	case m.issuePicker != nil:
-		if m.issuePicker.detailFocus {
-			add("up", "↑", "Scroll worklog history up")
-			add("down", "↓", "Scroll worklog history down")
-		} else {
-			rows()
-		}
-		pages()
-		if !m.issuePicker.searching || m.issuePicker.detailFocus {
-			add("/", "/", "Find issues")
-		}
-		add("ctrl+t", "Ctrl+T", "Cycle key, description, or title search")
-		add("tab", "Tab", "Switch issues or worklogs pane")
-		if !m.issuePicker.loading && len(m.issuePicker.items) > 0 {
-			add("enter", "Enter", "Choose selected issue")
-		}
-		label := "Close picker"
-		if m.issuePicker.searching {
-			label = "Clear search and browse"
-		}
-		add("esc", "Esc", label)
-		return "Find issue", actions
-	case m.presetPicker != nil:
+	case kind == interactionIssuePicker:
+		return "Find issue", m.issuePickerActions()
+	case kind == interactionPresetPicker:
 		rows()
 		pages()
 		edges()
 		if !m.presetPicker.searching {
 			add("/", "/", "Find presets")
 		}
-		if len(m.presetPicker.items) > 0 {
+		if m.presetPicker.hasSelection() {
 			add("enter", "Enter", "Choose selected preset")
 		}
 		label := "Close picker"
@@ -137,15 +114,15 @@ func (m model) dialogActions() (string, []commandAction) {
 		}
 		add("esc", "Esc", label)
 		return "Find preset", actions
-	case m.issueForm != nil:
+	case kind == interactionIssueForm:
 		if !m.issueForm.saving {
 			fields()
 		}
 		return "Issue metadata", actions
-	case m.presetForm != nil:
+	case kind == interactionPresetForm:
 		fields()
 		return "Preset editor", actions
-	case m.planForm != nil:
+	case kind == interactionPlanForm:
 		add("f2", "F2", "Full draft details and validation")
 		add("enter", "Enter", "Inspect and save a reconcile plan")
 		add("ctrl+s", "Ctrl+S", "Inspect and save a reconcile plan")
@@ -162,25 +139,27 @@ func (m model) dialogActions() (string, []commandAction) {
 			add("shift+tab", "Shift+Tab", "Switch date field")
 		}
 		return "New reconcile plan", actions
-	case m.move != nil:
+	case kind == interactionMove:
 		if !m.move.saving {
 			add("up", "↑", "Earlier position")
 			add("down", "↓", "Later position")
-			add("ctrl+s", "Ctrl+S", "Save selected position")
+			if m.move.canSave() {
+				add("ctrl+s", "Ctrl+S", "Save selected position")
+			}
 			add("r", "r", "Refresh positions")
 			add("esc", "Esc", "Cancel")
 		}
 		return "Move worklog", actions
-	case m.form != nil:
+	case kind == interactionWorklogForm:
 		fields()
 		m.worklogDraftActions(add)
 		return "Worklog editor", actions
-	case m.worklogFilter != nil && m.worklogFilter.editing && m.activeTab == worklogsTab && m.isWorklogList():
+	case kind == interactionWorklogSearch:
 		rows()
 		add("enter", "Enter", "Browse filtered worklogs")
 		add("esc", "Esc", "Clear filter")
 		return "Find worklogs", actions
-	case m.issueSearch != nil && m.issueSearch.editing && m.activeTab == issuesTab && m.issueView == issueListView:
+	case kind == interactionIssueSearch:
 		rows()
 		pages()
 		add("ctrl+t", "Ctrl+T", "Switch Issues or Worklog text search")
@@ -189,7 +168,7 @@ func (m model) dialogActions() (string, []commandAction) {
 		add("enter", "Enter", "Browse filtered issues")
 		add("esc", "Esc", "Clear filter")
 		return "Find issues", actions
-	case m.epicSearch != nil && m.epicSearch.editing && m.activeTab == issuesTab && m.issueView == epicListView:
+	case kind == interactionEpicSearch:
 		rows()
 		pages()
 		add("enter", "Enter", "Browse filtered epics")

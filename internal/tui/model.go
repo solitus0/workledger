@@ -222,12 +222,19 @@ const (
 	interactionIssuePicker
 	interactionPlanForm
 	interactionPlanOperation
+	interactionWorklogSearch
+	interactionIssueSearch
+	interactionEpicSearch
 )
 
 func (state interactionState) kind() interactionKind {
 	if state.actions != nil {
 		return interactionHelp
 	}
+	return state.underlyingKind()
+}
+
+func (state interactionState) underlyingKind() interactionKind {
 	if state.overlay != noOverlay {
 		return interactionConfirmation
 	}
@@ -868,41 +875,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 
 	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
-		if m.actions != nil {
-			return m.updateActions(msg)
-		}
-		if m.overlay == worklogAssignmentOverlay {
-			return m.updateWorklogAssignment(msg)
-		}
-		if m.overlay == epicAssignmentOverlay {
-			return m.updateEpicAssignment(msg)
-		}
-		if m.worklogFilter != nil && m.worklogFilter.editing && m.activeTab == worklogsTab && m.isWorklogList() && m.interactionState.kind() == interactionIdle {
-			return m.updateWorklogFilter(msg)
-		}
-		if m.interactionState.kind() == interactionIdle && m.activeTab == issuesTab {
-			if m.issueView == issueListView && m.issueSearch != nil && m.issueSearch.editing {
-				return m.updateIssueSearch(msg)
-			}
-			if m.issueView == epicListView && m.epicSearch != nil && m.epicSearch.editing {
-				return m.updateEpicSearch(msg)
-			}
-		}
-		switch m.interactionState.kind() {
-		case interactionIssueForm:
-			return m.updateIssueForm(msg)
-		case interactionIssuePicker:
-			return m.updateIssuePicker(msg)
-		case interactionPresetPicker:
-			return m.updatePresetPicker(msg)
-		case interactionPresetForm:
-			return m.updatePresetForm(msg)
-		case interactionWorklogForm:
-			return m.updateForm(msg)
-		case interactionPlanForm:
-			return m.updatePlanForm(msg)
-		}
-		return m, nil
+		return m.dispatchInteraction(m.inputInteraction(), msg, "")
 	}
 	keyName := key.String()
 	if keyName != "y" {
@@ -927,42 +900,8 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 		}
 		return m, nil
 	}
-	switch m.interactionState.kind() {
-	case interactionHelp:
-		return m.updateActions(msg)
-	case interactionConfirmation:
-		if m.overlay == worklogAssignmentOverlay {
-			return m.updateWorklogAssignment(msg)
-		}
-		if m.overlay == epicAssignmentOverlay {
-			return m.updateEpicAssignment(msg)
-		}
-		return m.updateOverlay(keyName)
-	case interactionPresetPicker:
-		return m.updatePresetPicker(msg)
-	case interactionIssuePicker:
-		return m.updateIssuePicker(msg)
-	case interactionPresetForm:
-		return m.updatePresetForm(msg)
-	case interactionIssueForm:
-		return m.updateIssueForm(msg)
-	case interactionPlanForm:
-		return m.updatePlanForm(msg)
-	case interactionPlanOperation:
-		return m.updatePlans(keyName)
-	case interactionMove:
-		return m.updateMove(keyName)
-	case interactionWorklogForm:
-		return m.updateForm(msg)
-	}
-	if m.worklogFilter != nil && m.worklogFilter.editing && m.activeTab == worklogsTab && m.isWorklogList() {
-		return m.updateWorklogFilter(msg)
-	}
-	if m.issueSearch != nil && m.issueSearch.editing && m.activeTab == issuesTab && m.issueView == issueListView {
-		return m.updateIssueSearch(msg)
-	}
-	if m.epicSearch != nil && m.epicSearch.editing && m.activeTab == issuesTab && m.issueView == epicListView {
-		return m.updateEpicSearch(msg)
+	if interaction := m.inputInteraction(); interaction != interactionIdle {
+		return m.dispatchInteraction(interaction, msg, keyName)
 	}
 	if keyName == "g" {
 		m.activityOpen = !m.activityOpen
