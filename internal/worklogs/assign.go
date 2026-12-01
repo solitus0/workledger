@@ -2,6 +2,8 @@ package worklogs
 
 import (
 	"context"
+	"database/sql"
+
 	"fmt"
 	"strings"
 	"time"
@@ -95,70 +97,83 @@ func (s *Service) Assign(ctx context.Context, input AssignInput, dry bool) (Assi
 	if len(input.Expected) > 0 && len(expected) != len(seen) {
 		return AssignResult{}, invalid("each selected worklog requires an expected revision")
 	}
-	conn, err := s.store.DB().Conn(ctx)
-	if err != nil {
-		return AssignResult{}, err
-	}
-	defer conn.Close()
-	begin := "BEGIN IMMEDIATE"
 	if dry {
-		begin = "BEGIN"
+		snapshot, err := s.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return AssignResult{}, err
+		}
+		defer snapshot.Rollback()
+		items, err := s.prepareAssignment(ctx, snapshot, input, expected)
+		if err != nil {
+			return AssignResult{}, err
+		}
+		for i := range items {
+			items[i].IssueKey = input.IssueKey
+		}
+		return AssignResult{DryRun: true, Records: items}, nil
 	}
-	if _, err := conn.ExecContext(ctx, begin); err != nil {
-		return AssignResult{}, err
-	}
-	defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-	items, err := lookupWorklogIDs(ctx, input.IDs, conn)
+
+	var items []LocalWorklog
+	err := s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		var err error
+		items, err = s.prepareAssignment(ctx, conn, input, expected)
+		if err != nil {
+			return err
+		}
+		return s.persistAssignment(ctx, conn, input.IssueKey, items)
+	})
 	if err != nil {
 		return AssignResult{}, err
+	}
+	return AssignResult{Records: items}, nil
+}
+
+func (s *Service) prepareAssignment(ctx context.Context, queryer sqlQueryer, input AssignInput, expected map[string]int64) ([]LocalWorklog, error) {
+	items, err := lookupWorklogIDs(ctx, input.IDs, queryer)
+	if err != nil {
+		return nil, err
 	}
 	if len(items) != len(input.IDs) {
-		return AssignResult{}, fmt.Errorf("%w: a selected worklog no longer exists", ErrNotFound)
+		return nil, fmt.Errorf("%w: a selected worklog no longer exists", ErrNotFound)
 	}
 	for _, item := range items {
 		if revision, ok := expected[item.ID]; ok && revision != item.Revision {
-			return AssignResult{}, fmt.Errorf("%w: selected worklog %s changed; reopen assignment", ErrConflict, item.ID)
+			return nil, fmt.Errorf("%w: selected worklog %s changed; reopen assignment", ErrConflict, item.ID)
 		}
 		if item.IssueKey != "" {
-			return AssignResult{}, invalid(fmt.Sprintf("worklog %s already has issue %s; edit it individually", item.ID, item.IssueKey))
+			return nil, ValidationError{Issues: []ValidationIssue{{Field: "assign", Message: fmt.Sprintf("worklog %s already has issue %s; edit it individually", item.ID, item.IssueKey)}}}
 		}
 		candidate := item
 		candidate.IssueKey = input.IssueKey
-		if err := s.validateConflictsWithQueryer(ctx, candidate, item.ID, false, time.UTC, conn); err != nil {
-			return AssignResult{}, err
+		if err := s.validateWorklogChange(ctx, queryer, candidate, item.ID, false, time.UTC); err != nil {
+			return nil, err
 		}
 	}
-	result := AssignResult{DryRun: dry, Records: items}
-	if dry {
-		for i := range result.Records {
-			result.Records[i].IssueKey = input.IssueKey
-		}
-		return result, nil
-	}
+	return items, nil
+}
+
+func (s *Service) persistAssignment(ctx context.Context, conn *sql.Conn, issueKey string, items []LocalWorklog) error {
 	statement, err := conn.PrepareContext(ctx, `UPDATE worklogs SET issue_key = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND issue_key = ''`)
 	if err != nil {
-		return AssignResult{}, err
+		return err
 	}
 	defer statement.Close()
 	now := s.now().UTC()
 	for i, item := range items {
-		updated, err := statement.ExecContext(ctx, input.IssueKey, sqlitestore.RFC3339UTC(now), item.ID, item.Revision)
+		updated, err := statement.ExecContext(ctx, issueKey, sqlitestore.RFC3339UTC(now), item.ID, item.Revision)
 		if err != nil {
-			return AssignResult{}, err
+			return err
 		}
 		count, err := updated.RowsAffected()
 		if err != nil {
-			return AssignResult{}, err
+			return err
 		}
 		if count != 1 {
-			return AssignResult{}, ErrConflict
+			return ErrConflict
 		}
-		result.Records[i].IssueKey = input.IssueKey
-		result.Records[i].UpdatedAt = now
-		result.Records[i].Revision++
+		items[i].IssueKey = issueKey
+		items[i].UpdatedAt = now
+		items[i].Revision++
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return AssignResult{}, err
-	}
-	return result, nil
+	return nil
 }

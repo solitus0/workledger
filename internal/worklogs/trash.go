@@ -308,33 +308,19 @@ func (s *Service) RestoreTrash(ctx context.Context, cfg config.EffectiveConfig, 
 	if id == "" {
 		return TrashRestoreItem{}, ValidationError{Issues: []ValidationIssue{{Field: "id", Message: "trash id is required"}}}
 	}
-	conn, err := s.store.DB().Conn(ctx)
-	if err != nil {
-		return TrashRestoreItem{}, err
-	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		return TrashRestoreItem{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`)
+	var restored []TrashRestoreItem
+	err := s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		record, err := showTrashWithQueryer(ctx, conn, id)
+		if err != nil {
+			return err
 		}
-	}()
-	record, err := showTrashWithQueryer(ctx, conn, id)
+		restored, err = s.restoreTrashRowsTx(ctx, cfg, conn, []TrashRecord{record}, s.now().UTC())
+		return err
+	})
 	if err != nil {
 		return TrashRestoreItem{}, err
 	}
-	items, err := s.restoreTrashRowsTx(ctx, cfg, conn, []TrashRecord{record}, s.now().UTC())
-	if err != nil {
-		return TrashRestoreItem{}, err
-	}
-	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		return TrashRestoreItem{}, err
-	}
-	committed = true
-	return items[0], nil
+	return restored[0], nil
 }
 
 func (s *Service) RestoreTrashBatch(ctx context.Context, cfg config.EffectiveConfig, filters TrashFilters, dryRun bool) (TrashRestoreResult, error) {
@@ -342,40 +328,24 @@ func (s *Service) RestoreTrashBatch(ctx context.Context, cfg config.EffectiveCon
 	if err != nil {
 		return TrashRestoreResult{}, err
 	}
-	conn, err := s.store.DB().Conn(ctx)
+	if !dryRun {
+		return s.restoreTrashBatch(ctx, cfg, effective, nil)
+	}
+
+	snapshot, err := s.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return TrashRestoreResult{}, err
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		return TrashRestoreResult{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`)
-		}
-	}()
-	records, err := listTrashWithQueryer(ctx, conn, effective, TrashScopeLocal)
+	defer snapshot.Rollback()
+	records, err := listTrashWithQueryer(ctx, snapshot, effective, TrashScopeLocal)
 	if err != nil {
 		return TrashRestoreResult{}, err
 	}
-	items, err := s.prepareTrashRestoreTx(ctx, cfg, conn, records, s.now().UTC())
+	items, err := s.prepareTrashRestoreTx(ctx, cfg, snapshot, records, s.now().UTC())
 	if err != nil {
 		return TrashRestoreResult{}, err
 	}
-	result := TrashRestoreResult{Filters: effective, Scope: TrashScopeLocal, DryRun: dryRun, Items: items}
-	if dryRun || len(items) == 0 {
-		return result, nil
-	}
-	if err := persistTrashRestoreTx(ctx, conn, items); err != nil {
-		return TrashRestoreResult{}, err
-	}
-	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		return TrashRestoreResult{}, err
-	}
-	committed = true
-	return result, nil
+	return TrashRestoreResult{Filters: effective, Scope: TrashScopeLocal, DryRun: true, Items: items}, nil
 }
 
 func (s *Service) RestoreTrashBatchExpected(ctx context.Context, cfg config.EffectiveConfig, filters TrashFilters, expectedIDs []string) (TrashRestoreResult, error) {
@@ -396,42 +366,34 @@ func (s *Service) RestoreTrashBatchExpected(ctx context.Context, cfg config.Effe
 		}
 		expected[id] = struct{}{}
 	}
-	conn, err := s.store.DB().Conn(ctx)
-	if err != nil {
-		return TrashRestoreResult{}, err
-	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		return TrashRestoreResult{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`)
+	return s.restoreTrashBatch(ctx, cfg, effective, expected)
+}
+
+func (s *Service) restoreTrashBatch(ctx context.Context, cfg config.EffectiveConfig, filters EffectiveFilters, expected map[string]struct{}) (TrashRestoreResult, error) {
+	var items []TrashRestoreItem
+	err := s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		records, err := listTrashWithQueryer(ctx, conn, filters, TrashScopeLocal)
+		if err != nil {
+			return err
 		}
-	}()
-	records, err := listTrashWithQueryer(ctx, conn, effective, TrashScopeLocal)
-	if err != nil {
-		return TrashRestoreResult{}, err
-	}
-	records = restorableTrashRecords(records)
-	if len(records) != len(expected) {
-		return TrashRestoreResult{}, fmt.Errorf("%w: selected trash changed since confirmation", ErrConflict)
-	}
-	for _, record := range records {
-		if _, ok := expected[record.ID]; !ok {
-			return TrashRestoreResult{}, fmt.Errorf("%w: selected trash changed since confirmation", ErrConflict)
+		if expected != nil {
+			records = restorableTrashRecords(records)
+			if len(records) != len(expected) {
+				return fmt.Errorf("%w: selected trash changed since confirmation", ErrConflict)
+			}
+			for _, record := range records {
+				if _, ok := expected[record.ID]; !ok {
+					return fmt.Errorf("%w: selected trash changed since confirmation", ErrConflict)
+				}
+			}
 		}
-	}
-	items, err := s.restoreTrashRowsTx(ctx, cfg, conn, records, s.now().UTC())
+		items, err = s.restoreTrashRowsTx(ctx, cfg, conn, records, s.now().UTC())
+		return err
+	})
 	if err != nil {
 		return TrashRestoreResult{}, err
 	}
-	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		return TrashRestoreResult{}, err
-	}
-	committed = true
-	return TrashRestoreResult{Filters: effective, Scope: TrashScopeLocal, Items: items}, nil
+	return TrashRestoreResult{Filters: filters, Scope: TrashScopeLocal, Items: items}, nil
 }
 
 func restorableTrashRecords(records []TrashRecord) []TrashRecord {
@@ -475,7 +437,7 @@ func (s *Service) restoreTrashRowsTx(ctx context.Context, cfg config.EffectiveCo
 	return items, nil
 }
 
-func (s *Service) prepareTrashRestoreTx(ctx context.Context, cfg config.EffectiveConfig, tx trashWriteQueryer, records []TrashRecord, restoredAt time.Time) ([]TrashRestoreItem, error) {
+func (s *Service) prepareTrashRestoreTx(ctx context.Context, cfg config.EffectiveConfig, tx sqlQueryer, records []TrashRecord, restoredAt time.Time) ([]TrashRestoreItem, error) {
 	candidates := make([]LocalWorklog, 0, len(records))
 	items := make([]TrashRestoreItem, 0, len(records))
 	sourceIDs := make(map[string]struct{}, len(records))
@@ -518,7 +480,7 @@ func (s *Service) prepareTrashRestoreTx(ctx context.Context, cfg config.Effectiv
 		candidates = append(candidates, candidate)
 		items = append(items, TrashRestoreItem{TrashID: record.ID, Record: candidate})
 	}
-	if err := s.validateAddConflictsWithQueryer(ctx, cfg, candidates, false, tx); err != nil {
+	if err := s.validateCandidates(ctx, tx, candidates, cfg.Location, false, allConflicts); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -558,21 +520,22 @@ func existingWorklogIDs(ctx context.Context, queryer sqlQueryer, ids []string) (
 }
 
 func persistTrashRestoreTx(ctx context.Context, tx trashWriteQueryer, items []TrashRestoreItem) error {
-	insertStatement, err := tx.PrepareContext(ctx, `INSERT INTO worklogs(id, issue_key, started_at_utc, duration_seconds, description, created_at, updated_at, revision, metadata_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
+	if len(items) == 0 {
+		return nil
+	}
+	records := make([]LocalWorklog, len(items))
+	for index, item := range items {
+		records[index] = item.Record
+	}
+	if err := insertWorklogs(ctx, tx, records); err != nil {
 		return err
 	}
-	defer insertStatement.Close()
 	deleteStatement, err := tx.PrepareContext(ctx, `DELETE FROM trashed_worklogs WHERE id = ? AND storage_scope = ?`)
 	if err != nil {
 		return err
 	}
 	defer deleteStatement.Close()
 	for _, item := range items {
-		record := item.Record
-		if _, err := insertStatement.ExecContext(ctx, record.ID, record.IssueKey, sqlitestore.RFC3339UTC(record.StartedAtUTC), record.DurationSeconds, record.Description, sqlitestore.RFC3339UTC(record.CreatedAt), sqlitestore.RFC3339UTC(record.UpdatedAt), record.Revision, record.Metadata); err != nil {
-			return err
-		}
 		result, err := deleteStatement.ExecContext(ctx, item.TrashID, TrashScopeLocal)
 		if err != nil {
 			return err

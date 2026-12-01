@@ -311,28 +311,15 @@ func (s *Service) presetAddInput(cfg config.EffectiveConfig, preset Preset, inpu
 }
 
 func (s *Service) applyImmediate(ctx context.Context, apply func(*sql.Conn) (worklogs.AddResult, error)) (worklogs.AddResult, error) {
-	conn, err := s.store.DB().Conn(ctx)
+	var result worklogs.AddResult
+	err := s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		var err error
+		result, err = apply(conn)
+		return err
+	})
 	if err != nil {
 		return worklogs.AddResult{}, err
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		return worklogs.AddResult{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`)
-		}
-	}()
-	result, err := apply(conn)
-	if err != nil {
-		return worklogs.AddResult{}, err
-	}
-	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		return worklogs.AddResult{}, err
-	}
-	committed = true
 	return result, nil
 }
 

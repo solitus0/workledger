@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/solitus0/workledger/internal/config"
 	sqlitestore "github.com/solitus0/workledger/internal/store/sqlite"
 )
@@ -90,12 +88,58 @@ func (s *Service) Shift(ctx context.Context, cfg config.EffectiveConfig, filters
 		return ShiftResult{}, ValidationError{Issues: []ValidationIssue{{Field: "by", Message: err.Error()}}}
 	}
 
-	matched, err := s.listActive(ctx, effective)
+	var token string
+	if len(expectedToken) > 0 {
+		token = expectedToken[0]
+	}
+	if dryRun {
+		return s.prepareShift(ctx, cfg, s.store.DB(), effective, deltaSeconds, true, token)
+	}
+
+	var result ShiftResult
+	err = s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		var err error
+		result, err = s.prepareShift(ctx, cfg, conn, effective, deltaSeconds, false, token)
+		if err != nil || len(result.Items) == 0 {
+			return err
+		}
+		statement, err := conn.PrepareContext(ctx, `UPDATE worklogs SET started_at_utc = ?, duration_seconds = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`)
+		if err != nil {
+			return err
+		}
+		defer statement.Close()
+		updatedAt := s.now().UTC()
+		for index, item := range result.Items {
+			update, err := statement.ExecContext(ctx, sqlitestore.RFC3339UTC(item.StartedAtUTC),
+				item.DurationSeconds, sqlitestore.RFC3339UTC(updatedAt), item.ID, item.Revision)
+			if err != nil {
+				return err
+			}
+			affected, err := update.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if affected != 1 {
+				return fmt.Errorf("%w: worklog %s changed since it was selected", ErrConflict, item.ID)
+			}
+			result.Items[index].Revision++
+			result.Items[index].UpdatedAt = updatedAt
+		}
+		return nil
+	})
+	if err != nil {
+		return ShiftResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) prepareShift(ctx context.Context, cfg config.EffectiveConfig, queryer sqlQueryer, effective EffectiveFilters, deltaSeconds int, dryRun bool, expectedToken string) (ShiftResult, error) {
+	matched, err := s.listActiveWithQueryer(ctx, effective, queryer)
 	if err != nil {
 		return ShiftResult{}, err
 	}
 	token := reviewToken(matched, deltaSeconds)
-	if len(expectedToken) > 0 && expectedToken[0] != "" && expectedToken[0] != token {
+	if expectedToken != "" && expectedToken != token {
 		return ShiftResult{}, fmt.Errorf("%w: selected worklogs changed; run with --preview again", ErrConflict)
 	}
 	if len(matched) == 0 {
@@ -103,7 +147,7 @@ func (s *Service) Shift(ctx context.Context, cfg config.EffectiveConfig, filters
 			PreviewItems: []ShiftPreviewItem{}, Items: []LocalWorklog{}}, nil
 	}
 
-	all, err := s.listActive(ctx, EffectiveFilters{})
+	all, err := s.listActiveWithQueryer(ctx, EffectiveFilters{}, queryer)
 	if err != nil {
 		return ShiftResult{}, err
 	}
@@ -143,7 +187,7 @@ func (s *Service) Shift(ctx context.Context, cfg config.EffectiveConfig, filters
 		return ShiftResult{}, err
 	}
 
-	result := ShiftResult{
+	return ShiftResult{
 		Filters:      effective,
 		DeltaSeconds: deltaSeconds,
 		Matched:      len(matched),
@@ -151,50 +195,7 @@ func (s *Service) Shift(ctx context.Context, cfg config.EffectiveConfig, filters
 		PreviewItems: previews,
 		ReviewToken:  token,
 		Items:        shifted,
-	}
-	if dryRun {
-		return result, nil
-	}
-
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return ShiftResult{}, err
-	}
-	updatedAt := sqlitestore.RFC3339UTC(s.now().UTC())
-	statement, err := tx.PrepareContext(ctx, `UPDATE worklogs SET started_at_utc = ?, duration_seconds = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`)
-	if err != nil {
-		_ = tx.Rollback()
-		return ShiftResult{}, err
-	}
-	defer statement.Close()
-	for index, item := range shifted {
-		updateResult, err := statement.ExecContext(ctx,
-			sqlitestore.RFC3339UTC(item.StartedAtUTC),
-			item.DurationSeconds,
-			updatedAt,
-			item.ID,
-			item.Revision,
-		)
-		if err != nil {
-			_ = tx.Rollback()
-			return ShiftResult{}, err
-		}
-		affected, err := updateResult.RowsAffected()
-		if err != nil {
-			_ = tx.Rollback()
-			return ShiftResult{}, err
-		}
-		if affected == 0 {
-			_ = tx.Rollback()
-			return ShiftResult{}, fmt.Errorf("%w: worklog %s changed since it was selected", ErrConflict, item.ID)
-		}
-		shifted[index].Revision++
-	}
-	if err := tx.Commit(); err != nil {
-		return ShiftResult{}, err
-	}
-
-	return result, nil
+	}, nil
 }
 
 func (s *Service) Apply(ctx context.Context, cfg config.EffectiveConfig, payload RawApplyPayload, force bool, dryRun bool) (ApplyResult, error) {
@@ -219,13 +220,8 @@ func (s *Service) Apply(ctx context.Context, cfg config.EffectiveConfig, payload
 		})
 	}
 
-	windowStart, windowEnd := worklogEnvelope(candidates)
 	validate := func(queryer sqlQueryer) error {
-		existing, err := s.listActiveOverlappingWithQueryer(ctx, windowStart, windowEnd, queryer)
-		if err != nil {
-			return err
-		}
-		return validateApplySet(existing, candidates, cfg.Location, force)
+		return s.validateCandidates(ctx, queryer, candidates, cfg.Location, force, firstConflict)
 	}
 
 	result := ApplyResult{
@@ -245,34 +241,14 @@ func (s *Service) Apply(ctx context.Context, cfg config.EffectiveConfig, payload
 		if err := validate(conn); err != nil {
 			return err
 		}
-		statement, err := conn.PrepareContext(ctx, `INSERT INTO worklogs(id, issue_key, started_at_utc, duration_seconds, description, created_at, updated_at, metadata_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
+		created, err := s.insertNewWorklogs(ctx, conn, candidates)
 		if err != nil {
 			return err
 		}
-		defer statement.Close()
-
-		now := s.now().UTC()
-		createdAt := sqlitestore.RFC3339UTC(now)
-		for index, item := range candidates {
-			id := uuid.NewString()
-			item.ID = id
-			item.Revision = 1
-			result.Items[index].ID = &id
-			result.Items[index].Record = item
-			result.Records[index] = item
-
-			if _, err := statement.ExecContext(ctx,
-				item.ID,
-				item.IssueKey,
-				sqlitestore.RFC3339UTC(item.StartedAtUTC),
-				item.DurationSeconds,
-				item.Description,
-				createdAt,
-				createdAt,
-				item.Metadata,
-			); err != nil {
-				return err
-			}
+		result.Records = created
+		for index, record := range created {
+			result.Items[index].ID = &created[index].ID
+			result.Items[index].Record = record
 		}
 		return nil
 	})
@@ -382,26 +358,6 @@ func validateShiftSet(finalSet []LocalWorklog, shiftedByID map[string]LocalWorkl
 	return nil
 }
 
-func validateApplySet(existing []LocalWorklog, candidates []LocalWorklog, location *time.Location, force bool) error {
-	if force {
-		return nil
-	}
-
-	for index, candidate := range candidates {
-		for _, item := range existing {
-			if isDuplicate(candidate, item) || overlaps(candidate, item) {
-				return conflictValidation(candidate, item, location)
-			}
-		}
-		for otherIndex := 0; otherIndex < index; otherIndex++ {
-			if isDuplicate(candidate, candidates[otherIndex]) || overlaps(candidate, candidates[otherIndex]) {
-				return conflictValidation(candidate, candidates[otherIndex], location)
-			}
-		}
-	}
-	return nil
-}
-
 func compactConflictIDs(ids ...string) []string {
 	out := make([]string, 0, len(ids))
 	seen := map[string]struct{}{}
@@ -441,10 +397,7 @@ func conflictValidation(attempted LocalWorklog, conflicting LocalWorklog, locati
 		detail.Reason = "duplicate"
 		return ValidationError{Conflict: detail}
 	}
-	detail.ConflictingWindows = [][2]string{{
-		sqlitestore.RFC3339UTC(conflicting.StartedAtUTC),
-		sqlitestore.RFC3339UTC(conflicting.StartedAtUTC.Add(time.Duration(conflicting.DurationSeconds) * time.Second)),
-	}}
+	detail.ConflictingWindows = [][2]string{conflictWindow(conflicting)}
 	return ValidationError{Conflict: detail}
 }
 

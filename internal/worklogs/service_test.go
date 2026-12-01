@@ -1871,3 +1871,64 @@ func TestUpdateIssueKeyDoesNotCreateDeleteMarker(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateAndShiftValidateAfterReservingWriter(t *testing.T) {
+	schedule := "2026-05-01T10:00:00Z"
+	cfg := config.EffectiveConfig{Location: time.UTC}
+	for _, test := range []struct {
+		name string
+		run  func(context.Context, *Service, LocalWorklog) error
+	}{
+		{"update", func(ctx context.Context, service *Service, original LocalWorklog) error {
+			_, err := service.Update(ctx, cfg, original.ID, PatchInput{StartedUTC: &schedule, ExpectedRevision: original.Revision})
+			return err
+		}},
+		{"shift", func(ctx context.Context, service *Service, original LocalWorklog) error {
+			_, err := service.Shift(ctx, cfg, ListFilters{Issue: original.IssueKey}, "1h", false)
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			path := filepath.Join(t.TempDir(), "ledger.db")
+			store, _, err := sqlitestore.Bootstrap(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			other, err := sqlitestore.OpenExisting(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			writer, editing := NewService(store), NewService(other)
+			original := mustAddWorklog(t, writer, cfg, AddInput{IssueKey: "APP-1", StartedUTC: "2026-05-01T09:00:00Z", Duration: "30m", Description: "original"})
+			done := make(chan error, 1)
+			err = store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+				_, err := writer.AddInImmediateTransaction(ctx, cfg, AddInput{
+					IssueKey: "APP-2", StartedUTC: schedule, Duration: "30m", Description: "competing",
+				}, conn)
+				if err != nil {
+					return err
+				}
+				go func() { done <- test.run(ctx, editing, original) }()
+				select {
+				case err := <-done:
+					t.Fatalf("mutation finished before competing writer committed: %v", err)
+				case <-time.After(100 * time.Millisecond):
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; !errors.Is(err, ErrConflict) {
+				t.Fatalf("mutation returned %v, want a conflict", err)
+			}
+			saved, err := editing.Show(ctx, original.ID)
+			if err != nil || !saved.StartedAtUTC.Equal(original.StartedAtUTC) || saved.Revision != original.Revision {
+				t.Fatalf("original worklog changed: %+v, %v", saved, err)
+			}
+		})
+	}
+}

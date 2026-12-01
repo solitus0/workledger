@@ -24,21 +24,8 @@ func (s *Service) PreviewMove(ctx context.Context, cfg config.EffectiveConfig, i
 	return s.previewMove(ctx, cfg, id, revision, s.store.DB())
 }
 
-func (s *Service) previewMove(ctx context.Context, cfg config.EffectiveConfig, id string, revision int64, queryer sqlQueryer) (MovePreview, error) {
-	rows, err := queryer.QueryContext(ctx, `SELECT `+activeWorklogColumns+` FROM worklogs WHERE id = ?`, id)
-	if err != nil {
-		return MovePreview{}, err
-	}
-	if !rows.Next() {
-		err := rows.Err()
-		rows.Close()
-		if err != nil {
-			return MovePreview{}, err
-		}
-		return MovePreview{}, ErrNotFound
-	}
-	source, err := scanWorklog(rows)
-	rows.Close()
+func (s *Service) previewMove(ctx context.Context, cfg config.EffectiveConfig, id string, revision int64, queryer worklogQueryer) (MovePreview, error) {
+	source, err := showWorklog(ctx, queryer, id)
 	if err != nil {
 		return MovePreview{}, err
 	}

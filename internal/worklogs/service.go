@@ -12,8 +12,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/google/uuid"
-
 	"github.com/solitus0/workledger/internal/config"
 	sqlitestore "github.com/solitus0/workledger/internal/store/sqlite"
 )
@@ -316,7 +314,15 @@ func (s *Service) Search(ctx context.Context, cfg config.EffectiveConfig, input 
 }
 
 func (s *Service) Show(ctx context.Context, id string) (LocalWorklog, error) {
-	row := s.store.DB().QueryRowContext(ctx, `SELECT `+activeWorklogColumns+` FROM worklogs WHERE id = ?`, id)
+	return showWorklog(ctx, s.store.DB(), id)
+}
+
+type rowQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func showWorklog(ctx context.Context, queryer rowQueryer, id string) (LocalWorklog, error) {
+	row := queryer.QueryRowContext(ctx, `SELECT `+activeWorklogColumns+` FROM worklogs WHERE id = ?`, id)
 	worklog, err := scanWorklog(row)
 	if err == nil {
 		return worklog, nil
@@ -377,41 +383,10 @@ func (s *Service) AddInImmediateTransaction(ctx context.Context, cfg config.Effe
 		return AddResult{}, ErrPlacementChanged
 	}
 
-	now := s.now().UTC()
-	created := make([]LocalWorklog, 0, len(result.Records))
-	statement, err := conn.PrepareContext(ctx, `INSERT INTO worklogs(id, issue_key, started_at_utc, duration_seconds, description, created_at, updated_at, metadata_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
+	result.Records, err = s.insertNewWorklogs(ctx, conn, result.Records)
 	if err != nil {
 		return AddResult{}, err
 	}
-	defer statement.Close()
-	for _, candidate := range result.Records {
-		worklog := LocalWorklog{
-			ID:              uuid.NewString(),
-			IssueKey:        candidate.IssueKey,
-			StartedAtUTC:    candidate.StartedAtUTC,
-			DurationSeconds: candidate.DurationSeconds,
-			Description:     candidate.Description,
-			Metadata:        candidate.Metadata,
-			CreatedAt:       now,
-			UpdatedAt:       now,
-			Revision:        1,
-		}
-
-		if _, err := statement.ExecContext(ctx,
-			worklog.ID,
-			worklog.IssueKey,
-			sqlitestore.RFC3339UTC(worklog.StartedAtUTC),
-			worklog.DurationSeconds,
-			worklog.Description,
-			sqlitestore.RFC3339UTC(now),
-			sqlitestore.RFC3339UTC(now),
-			worklog.Metadata,
-		); err != nil {
-			return AddResult{}, err
-		}
-		created = append(created, worklog)
-	}
-	result.Records = created
 	return result, nil
 }
 
@@ -431,7 +406,7 @@ func (s *Service) prepareAddWithQueryer(ctx context.Context, cfg config.Effectiv
 	if err != nil {
 		return AddResult{}, err
 	}
-	if err := s.validateAddConflictsWithQueryer(ctx, cfg, candidates, input.Force, queryer); err != nil {
+	if err := s.validateCandidates(ctx, queryer, candidates, cfg.Location, input.Force, allConflicts); err != nil {
 		return AddResult{}, err
 	}
 	for i := range candidates {
@@ -534,7 +509,16 @@ func (patch PatchInput) changesCanonicalFields() bool {
 
 // PreviewUpdate validates a patch without changing the stored record.
 func (s *Service) PreviewUpdate(ctx context.Context, cfg config.EffectiveConfig, id string, patch PatchInput) (LocalWorklog, LocalWorklog, error) {
-	current, err := s.Show(ctx, id)
+	return s.prepareUpdate(ctx, cfg, id, patch, s.store.DB())
+}
+
+type worklogQueryer interface {
+	rowQueryer
+	sqlQueryer
+}
+
+func (s *Service) prepareUpdate(ctx context.Context, cfg config.EffectiveConfig, id string, patch PatchInput, queryer worklogQueryer) (LocalWorklog, LocalWorklog, error) {
+	current, err := showWorklog(ctx, queryer, id)
 	if err != nil {
 		return LocalWorklog{}, LocalWorklog{}, err
 	}
@@ -601,7 +585,7 @@ func (s *Service) PreviewUpdate(ctx context.Context, cfg config.EffectiveConfig,
 		}
 	}
 
-	if err := s.validateConflicts(ctx, cfg, candidate, id, patch.Force); err != nil {
+	if err := s.validateWorklogChange(ctx, queryer, candidate, id, patch.Force, cfg.Location); err != nil {
 		return LocalWorklog{}, LocalWorklog{}, err
 	}
 
@@ -613,36 +597,44 @@ func (s *Service) PreviewUpdate(ctx context.Context, cfg config.EffectiveConfig,
 }
 
 func (s *Service) Update(ctx context.Context, cfg config.EffectiveConfig, id string, patch PatchInput) (LocalWorklog, error) {
-	_, next, err := s.PreviewUpdate(ctx, cfg, id, patch)
-	if err != nil {
-		return LocalWorklog{}, err
-	}
+	var next LocalWorklog
+	err := s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		_, prepared, err := s.prepareUpdate(ctx, cfg, id, patch, conn)
+		next = prepared
+		if err != nil {
+			return err
+		}
 
-	next.UpdatedAt = s.now().UTC()
-	next.Revision++
-	updatedAt := sqlitestore.RFC3339UTC(next.UpdatedAt)
-	var result sql.Result
-	if patch.changesCanonicalFields() {
-		result, err = s.store.DB().ExecContext(ctx,
-			`UPDATE worklogs SET issue_key = ?, started_at_utc = ?, duration_seconds = ?, description = ?, metadata_json = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`,
-			next.IssueKey, sqlitestore.RFC3339UTC(next.StartedAtUTC), next.DurationSeconds, next.Description,
-			next.Metadata, updatedAt, id, patch.ExpectedRevision,
-		)
-	} else {
-		result, err = s.store.DB().ExecContext(ctx,
-			`UPDATE worklogs SET metadata_json = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`,
-			next.Metadata, updatedAt, id, patch.ExpectedRevision,
-		)
-	}
+		next.UpdatedAt = s.now().UTC()
+		next.Revision++
+		updatedAt := sqlitestore.RFC3339UTC(next.UpdatedAt)
+		var result sql.Result
+		if patch.changesCanonicalFields() {
+			result, err = conn.ExecContext(ctx,
+				`UPDATE worklogs SET issue_key = ?, started_at_utc = ?, duration_seconds = ?, description = ?, metadata_json = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`,
+				next.IssueKey, sqlitestore.RFC3339UTC(next.StartedAtUTC), next.DurationSeconds, next.Description,
+				next.Metadata, updatedAt, id, patch.ExpectedRevision,
+			)
+		} else {
+			result, err = conn.ExecContext(ctx,
+				`UPDATE worklogs SET metadata_json = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`,
+				next.Metadata, updatedAt, id, patch.ExpectedRevision,
+			)
+		}
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return fmt.Errorf("%w: worklog changed since it was loaded", ErrConflict)
+		}
+		return nil
+	})
 	if err != nil {
 		return LocalWorklog{}, err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return LocalWorklog{}, err
-	}
-	if affected == 0 {
-		return LocalWorklog{}, fmt.Errorf("%w: worklog changed since it was loaded", ErrConflict)
 	}
 	return next, nil
 }
@@ -985,112 +977,6 @@ func hasAutomaticPlacementOnlyAddFlags(input AddInput) bool {
 		input.DayEnd != "" ||
 		input.Lunch != "" ||
 		input.NoLunch
-}
-
-func (s *Service) validateConflicts(ctx context.Context, cfg config.EffectiveConfig, candidate LocalWorklog, excludeID string, force bool) error {
-	return s.validateConflictsWithQueryer(ctx, candidate, excludeID, force, cfg.Location, s.store.DB())
-}
-
-func (s *Service) validateConflictsWithQueryer(ctx context.Context, candidate LocalWorklog, excludeID string, force bool, location *time.Location, queryer sqlQueryer) error {
-	if force {
-		return nil
-	}
-
-	existing, err := s.listActiveOverlappingWithQueryer(ctx, candidate.StartedAtUTC, worklogEnd(candidate), queryer)
-	if err != nil {
-		return err
-	}
-
-	conflictingIDs := make([]string, 0)
-	conflictingWindows := make([][2]string, 0)
-	reason := ""
-	for _, item := range existing {
-		if item.ID == excludeID {
-			continue
-		}
-		if isDuplicate(candidate, item) {
-			reason = "duplicate"
-			conflictingIDs = append(conflictingIDs, item.ID)
-			continue
-		}
-		if overlaps(candidate, item) {
-			if reason == "" {
-				reason = "overlap"
-			}
-			conflictingIDs = append(conflictingIDs, item.ID)
-			conflictingWindows = append(conflictingWindows, [2]string{
-				sqlitestore.RFC3339UTC(item.StartedAtUTC),
-				sqlitestore.RFC3339UTC(item.StartedAtUTC.Add(time.Duration(item.DurationSeconds) * time.Second)),
-			})
-		}
-	}
-
-	if len(conflictingIDs) == 0 {
-		return nil
-	}
-
-	return ValidationError{
-		Conflict: &ConflictDetail{
-			Reason:             reason,
-			Attempted:          ToRecordView(candidate, location),
-			ConflictingIDs:     conflictingIDs,
-			ConflictingWindows: conflictingWindows,
-		},
-	}
-}
-
-func (s *Service) validateAddConflicts(ctx context.Context, cfg config.EffectiveConfig, candidates []LocalWorklog, force bool) error {
-	return s.validateAddConflictsWithQueryer(ctx, cfg, candidates, force, s.store.DB())
-}
-
-func (s *Service) validateAddConflictsWithQueryer(ctx context.Context, cfg config.EffectiveConfig, candidates []LocalWorklog, force bool, queryer sqlQueryer) error {
-	if force || len(candidates) == 0 {
-		return nil
-	}
-
-	windowStart, windowEnd := worklogEnvelope(candidates)
-	existing, err := s.listActiveOverlappingWithQueryer(ctx, windowStart, windowEnd, queryer)
-	if err != nil {
-		return err
-	}
-
-	checkSet := make([]LocalWorklog, 0, len(existing)+len(candidates))
-	checkSet = append(checkSet, existing...)
-	for index, candidate := range candidates {
-		conflictingIDs := make([]string, 0)
-		conflictingWindows := make([][2]string, 0)
-		reason := ""
-		for _, item := range checkSet {
-			if isDuplicate(candidate, item) {
-				reason = "duplicate"
-				conflictingIDs = append(conflictingIDs, item.ID)
-				continue
-			}
-			if overlaps(candidate, item) {
-				if reason == "" {
-					reason = "overlap"
-				}
-				conflictingIDs = append(conflictingIDs, item.ID)
-				conflictingWindows = append(conflictingWindows, [2]string{
-					sqlitestore.RFC3339UTC(item.StartedAtUTC),
-					sqlitestore.RFC3339UTC(item.StartedAtUTC.Add(time.Duration(item.DurationSeconds) * time.Second)),
-				})
-			}
-		}
-		if len(conflictingIDs) > 0 {
-			return ValidationError{
-				Conflict: &ConflictDetail{
-					Reason:             reason,
-					Attempted:          ToRecordView(candidate, cfg.Location),
-					ConflictingIDs:     conflictingIDs,
-					ConflictingWindows: conflictingWindows,
-				},
-			}
-		}
-		checkSet = append(checkSet, candidates[index])
-	}
-
-	return nil
 }
 
 func (s *Service) listActive(ctx context.Context, filters EffectiveFilters) ([]LocalWorklog, error) {
