@@ -46,6 +46,8 @@ The screenshots use the Ledger W accents and Catppuccin-derived semantic palette
 
 ## Shell completion
 
+Completion uses local state for candidates such as worklog IDs in `workledger worklogs show` and configured tracker instances in `workledger plan pull` and `workledger plan push`.
+
 Completion is supported for Bash, Zsh, Fish, and PowerShell. Generate scripts without initializing storage, and regenerate installed scripts after upgrades that change commands or flags.
 
 <details>

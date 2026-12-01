@@ -128,8 +128,10 @@ func (p *promptInput) requireList(values []string, label string) ([]string, erro
 
 func (a *app) newSetupCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "setup",
-		Short: "Add adapter config blocks",
+		Annotations: commandAnnotations("configuration.md", 0),
+		Example:     commandExamples("workledger setup jira-cloud", "workledger setup clockify"),
+		Use:         "setup",
+		Short:       "Add adapter config blocks",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -143,10 +145,17 @@ func (a *app) newSetupCommand() *cobra.Command {
 
 func (a *app) newSetupJiraCloudCommand(name string) *cobra.Command {
 	var params config.SetupJiraCloudParams
+	path := "workledger jira-cloud add product"
+	if name == "jira-cloud" {
+		path = "workledger setup jira-cloud --instance product"
+	}
+	example := path + " --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ"
 	cmd := &cobra.Command{
-		Use:   name,
-		Args:  cobra.MaximumNArgs(1),
-		Short: "Add a Jira Cloud instance",
+		Annotations: commandAnnotations("", recordActivity),
+		Example:     commandExamples(example, example+" --issue-prefix APP --json"),
+		Use:         name,
+		Args:        cobra.MaximumNArgs(1),
+		Short:       "Add a Jira Cloud instance",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			if len(args) == 1 {
@@ -212,10 +221,17 @@ func (a *app) newSetupJiraCloudCommand(name string) *cobra.Command {
 
 func (a *app) newSetupJiraDataCommand(name string) *cobra.Command {
 	var params config.SetupJiraDataParams
+	path := "workledger jira-data-center add internal"
+	if name == "jira-data-center" {
+		path = "workledger setup jira-data-center --instance internal"
+	}
+	example := path + " --base-url https://jira.example.test --token-env JIRA_DC_TOKEN --issue-prefix OPS"
 	cmd := &cobra.Command{
-		Use:   name,
-		Args:  cobra.MaximumNArgs(1),
-		Short: "Add a Jira Data Center instance",
+		Annotations: commandAnnotations("", recordActivity),
+		Example:     commandExamples(example, example+" --issue-prefix APP --json"),
+		Use:         name,
+		Args:        cobra.MaximumNArgs(1),
+		Short:       "Add a Jira Data Center instance",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			if len(args) == 1 {
@@ -279,8 +295,9 @@ func (a *app) newSetupClockifyCommand(name string) *cobra.Command {
 	var projectMaps []string
 	params := config.SetupClockifyParams{APIKeyEnv: "CLOCKIFY_API_KEY"}
 	cmd := &cobra.Command{
-		Use:   name,
-		Short: "Add Clockify config",
+		Annotations: commandAnnotations("", recordActivity),
+		Use:         name,
+		Short:       "Add Clockify config",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			if _, issues, err := config.ValidateExisting(); err != nil {
@@ -337,6 +354,12 @@ func (a *app) newSetupClockifyCommand(name string) *cobra.Command {
 	cmd.Flags().StringVar(&params.UserID, "user-id", "", "User ID")
 	cmd.Flags().StringVar(&params.APIKeyEnv, "api-key-env", "", "API key env var name")
 	cmd.Flags().StringArrayVar(&projectMaps, "project-map", nil, "Clockify project mapping PREFIX=PROJECT")
+	path := "workledger setup clockify"
+	if name == "setup" {
+		path = "workledger clockify setup"
+	}
+	example := path + " --workspace-id WORKSPACE_ID --user-id USER_ID"
+	cmd.Example = commandExamples(example, example+" --project-map PROJ=Engineering --json")
 	return cmd
 }
 
@@ -384,10 +407,18 @@ func (a *app) newStatusCommand() *cobra.Command {
 }
 
 func (a *app) statusCommand(name string, live bool) *cobra.Command {
+	path := "workledger status"
+	annotations := commandAnnotations("configuration.md#configuration-and-storage", 0)
+	if live {
+		path = "workledger status check"
+		annotations = commandAnnotations("cli.md", recordActivity|requireNetwork)
+	}
 	return &cobra.Command{
-		Use:   name,
-		Args:  cobra.NoArgs,
-		Short: "Run local status diagnostics",
+		Annotations: annotations,
+		Example:     commandExamples(path, path+" --json"),
+		Use:         name,
+		Args:        cobra.NoArgs,
+		Short:       "Run local status diagnostics",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			service := statusservice.NewService()
@@ -438,8 +469,9 @@ func (a *app) statusCommand(name string, live bool) *cobra.Command {
 
 func (a *app) newRoutingCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "routing",
-		Short: "Routing diagnostics",
+		Annotations: commandAnnotations("configuration.md", 0),
+		Use:         "routing",
+		Short:       "Routing diagnostics",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -452,8 +484,9 @@ func (a *app) newRoutingCommand() *cobra.Command {
 
 func (a *app) newRoutingListCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "list",
-		Short: "List routing rules",
+		Example: commandExamples("workledger routing list", "workledger routing list --json"),
+		Use:     "list",
+		Short:   "List routing rules",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			effective, issues, err := config.ValidateExisting()
@@ -489,8 +522,9 @@ func (a *app) newRoutingListCommand() *cobra.Command {
 
 func (a *app) newRouteCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "route",
-		Short: "Inspect one issue route",
+		Example: commandExamples("workledger routing explain PROJ-123", "workledger routing explain PROJ-123 --json"),
+		Use:     "route",
+		Short:   "Inspect one issue route",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -501,9 +535,11 @@ func (a *app) newRouteCommand() *cobra.Command {
 
 func (a *app) newRouteExplainCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "explain <issue-key>",
-		Short: "Explain route ownership and reporting matches",
-		Args:  cobra.ExactArgs(1),
+		Example:           commandExamples("workledger routing explain PROJ-123", "workledger routing explain PROJ-123 --json"),
+		ValidArgsFunction: a.completeIssueKeyArgs,
+		Use:               "explain <issue-key>",
+		Short:             "Explain route ownership and reporting matches",
+		Args:              cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			issueKey := strings.TrimSpace(args[0])
@@ -531,15 +567,18 @@ func (a *app) newRouteExplainCommand() *cobra.Command {
 
 func (a *app) newClockifyCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "clockify",
-		Short: "Clockify diagnostics",
+		Annotations: commandAnnotations("configuration.md", 0),
+		Example:     commandExamples("workledger clockify mappings validate", "workledger clockify mappings validate --json"),
+		Use:         "clockify",
+		Short:       "Clockify diagnostics",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
 	}
 	mappings := &cobra.Command{
-		Use:   "mappings",
-		Short: "Clockify project mapping diagnostics",
+		Use:     "mappings",
+		Example: commandExamples("workledger clockify mappings validate", "workledger clockify mappings validate --json"),
+		Short:   "Clockify project mapping diagnostics",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -552,8 +591,10 @@ func (a *app) newClockifyCommand() *cobra.Command {
 
 func (a *app) newClockifyMappingsValidateCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "validate",
-		Short: "Validate Clockify project mappings",
+		Annotations: commandAnnotations("", requireNetwork),
+		Example:     commandExamples("workledger clockify mappings validate", "workledger clockify mappings validate --json"),
+		Use:         "validate",
+		Short:       "Validate Clockify project mappings",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			effective, issues, err := config.ValidateExisting()

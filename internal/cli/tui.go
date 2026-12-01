@@ -12,8 +12,10 @@ var runTUI = workledgertui.Run
 
 func (a *app) newTUICommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "tui",
-		Short: "Open the optional interactive status and worklog workspace",
+		Annotations: commandAnnotations("keybindings.md", recordActivity),
+		Example:     commandExamples("workledger tui", "workledger tui --no-color"),
+		Use:         "tui",
+		Short:       "Open the optional interactive status and worklog workspace",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return a.fail(a.outputMode(cmd), 2, "validation_error", "tui accepts no arguments", nil)

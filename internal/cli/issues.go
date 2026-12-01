@@ -17,7 +17,8 @@ func (a *app) newIssuesSetCommand() *cobra.Command {
 	var issue, title, estimate, epic string
 	var clearTitle, clearEstimate, clearEpic bool
 	cmd := &cobra.Command{
-		Use: "set <key>", Short: "Create an issue or change its optional local metadata", Args: cobra.MaximumNArgs(1),
+		Annotations: commandAnnotations("", recordActivity),
+		Use:         "set <key>", Short: "Create an issue or change its optional local metadata", Args: cobra.MaximumNArgs(1),
 		Example: "  workledger issues set --issue SBAH-1\n  workledger issues set --issue SBAH-2 --title \"Product data lifecycle\" --max-estimate 16h --epic \"Product documents\"\n  workledger issues set --issue SBAH-2 --clear-max-estimate",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
@@ -61,8 +62,9 @@ func (a *app) newIssuesApplyCommand() *cobra.Command {
 	var file string
 	var stdin, dry bool
 	cmd := &cobra.Command{
-		Use: "apply", Short: "Apply a JSON array of local issue patches", Args: cobra.NoArgs,
-		Example: "  workledger issues apply --file issues.json --dry --output json\n  workledger issues apply --file issues.json",
+		Annotations: commandAnnotations("", recordActivity),
+		Use:         "apply", Short: "Apply a JSON array of local issue patches", Args: cobra.NoArgs,
+		Example: "  workledger issues apply --file issues.json --preview --output json\n  workledger issues apply --file issues.json",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			if (file == "") == !stdin {

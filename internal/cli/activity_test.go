@@ -73,6 +73,7 @@ func TestCLIActivityOmitsVersionAndPreviews(t *testing.T) {
 	for _, args := range [][]string{
 		{"init"}, {"version"}, {"worklogs", "delete", "--created-within", "15m", "--preview"},
 		{"trash", "delete", "--scope", "local", "--preview"}, {"trash", "clear", "--preview"},
+		{"trash", "clear", "--dry"}, {"trash", "clear", "-n"},
 	} {
 		result := runCLI(t, append(args, "--json")...)
 		if result.code != 0 {
@@ -92,5 +93,21 @@ func TestCLIActivityUnavailableStoreDoesNotChangeVersionOutput(t *testing.T) {
 	result := runCLI(t, "version", "--output", "json")
 	if result.code != 0 || result.stderr != "" || !strings.Contains(result.stdout, `"version"`) {
 		t.Fatalf("version changed without store: %+v", result)
+	}
+}
+
+func TestCLIActivityUsesParsedFlags(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if result := runCLI(t, "init"); result.code != 0 {
+		t.Fatalf("init: %+v", result)
+	}
+	result := runCLI(t, "worklogs", "add", "--started-utc", "2026-09-06T10:00:00Z",
+		"--duration", "1h", "--description", "--issue=PRIVATE-1", "--json")
+	if result.code != 0 {
+		t.Fatalf("add with a flag-like description: %+v", result)
+	}
+	history := runCLI(t, "activity", "list", "--json")
+	if history.code != 0 || !strings.Contains(history.stdout, "worklogs.add") || strings.Contains(history.stdout, "PRIVATE-1") {
+		t.Fatalf("activity stored a description as a selector: %+v", history)
 	}
 }

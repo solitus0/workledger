@@ -11,10 +11,12 @@ func (a *app) newWorklogsAssignCommand() *cobra.Command {
 	var issue string
 	var dry bool
 	cmd := &cobra.Command{
-		Use:     "assign <id>... --issue <KEY>",
-		Short:   "Assign an issue key to explicitly selected unassigned worklogs",
-		Args:    cobra.MinimumNArgs(1),
-		Example: "  workledger worklogs assign <id> <id> --issue PROJ-123 --dry",
+		Annotations:       commandAnnotations("", recordActivity),
+		ValidArgsFunction: a.completeAssignableWorklogIDs,
+		Use:               "assign <id>... --issue <KEY>",
+		Short:             "Assign an issue key to explicitly selected unassigned worklogs",
+		Args:              cobra.MinimumNArgs(1),
+		Example:           "  workledger worklogs assign <id> <id> --issue PROJ-123 --preview",
 		RunE: func(cmd *cobra.Command, ids []string) error {
 			mode := a.outputMode(cmd)
 			cfg, service, cleanup, err := a.loadService(mode, !dry, "worklogs assign")

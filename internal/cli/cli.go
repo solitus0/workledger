@@ -320,6 +320,7 @@ func (a *app) newRootCommand() *cobra.Command {
 	var showVersion bool
 
 	root := &cobra.Command{
+		Example:           commandExamples("workledger status", "workledger worklogs list --json", "workledger help worklogs add --json"),
 		Use:               "workledger",
 		Short:             "Agent-friendly CLI for local worklogs",
 		Long:              "Workledger is an agent-friendly CLI for local worklogs, daily planning,\nand reviewed sync with Jira and Clockify.\n\nUse structured JSON output, previews, and batch payloads in agent and\nscripted workflows. Open the optional TUI with 'workledger tui' for\ninteractive review.",
@@ -336,6 +337,7 @@ func (a *app) newRootCommand() *cobra.Command {
 
 	flags := root.PersistentFlags()
 	flags.StringP("output", "o", "", "Output format: table, json, or plain")
+	mustRegisterFlagCompletion(root, "output", fixedCompletion(outputCompletionCandidates...))
 	flags.Bool("json", false, "Write structured JSON")
 	flags.Bool("plain", false, "Write headerless records")
 	flags.BoolP("quiet", "q", false, "Suppress progress")
@@ -360,7 +362,10 @@ func (a *app) newRootCommand() *cobra.Command {
 		{"jira-cloud", a.newSetupJiraCloudCommand("add <instance>")},
 		{"jira-data-center", a.newSetupJiraDataCommand("add <instance>")},
 	} {
-		group := &cobra.Command{Use: adapter.name, Short: "Configure " + adapter.name}
+		group := &cobra.Command{
+			Use: adapter.name, Short: "Configure " + adapter.name,
+			Annotations: commandAnnotations("configuration.md", 0), Example: adapter.add.Example,
+		}
 		group.AddCommand(adapter.add)
 		root.AddCommand(group)
 	}
@@ -381,15 +386,15 @@ func (a *app) newRootCommand() *cobra.Command {
 	root.AddCommand(a.newActivityCommand())
 	root.AddCommand(a.newTUICommand())
 	a.addCommandContracts(root)
-	a.configureCompletions(root)
 
 	return root
 }
 
 func (a *app) newVersionCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "version",
-		Short: "Print version",
+		Example: commandExamples("workledger version", "workledger version --json"),
+		Use:     "version",
+		Short:   "Print version",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runVersion(cmd)
 		},
@@ -407,8 +412,10 @@ func (a *app) runVersion(cmd *cobra.Command) error {
 
 func (a *app) newInitCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "init",
-		Short: "Bootstrap local config and SQLite storage",
+		Annotations: commandAnnotations("configuration.md#configuration-and-storage", recordActivity),
+		Example:     commandExamples("workledger init", "workledger init --json"),
+		Use:         "init",
+		Short:       "Bootstrap local config and SQLite storage",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			configPath, err := config.ConfigPath()
@@ -495,8 +502,10 @@ func initConfigStatusLabel(status string) string {
 func (a *app) newConfigCommand() *cobra.Command {
 	var origin bool
 	cmd := &cobra.Command{
-		Use:   "config",
-		Short: "Show effective config",
+		Annotations: commandAnnotations("configuration.md#configuration-and-storage", 0),
+		Example:     commandExamples("workledger config", "workledger config --origin --json"),
+		Use:         "config",
+		Short:       "Show effective config",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			effective, issues, err := config.ValidateExisting()
@@ -604,6 +613,31 @@ func (a *app) newWorklogsCommand() *cobra.Command {
 	worklogsCmd.AddCommand(a.newWorklogsDeleteCommand())
 
 	return worklogsCmd
+}
+
+func (a *app) newWorklogsShowCommand() *cobra.Command {
+	return &cobra.Command{
+		Example:           commandExamples("workledger worklogs show WORKLOG_ID", "workledger worklogs show WORKLOG_ID --json"),
+		ValidArgsFunction: a.completeWorklogIDs,
+		Use:               "show <id>", Short: "Show one local worklog", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mode := a.outputMode(cmd)
+			config, service, close, err := a.loadService(mode, false, "")
+			if err != nil {
+				return err
+			}
+			defer close()
+			item, err := service.Show(cmd.Context(), args[0])
+			if err != nil {
+				return a.handleWorklogError(mode, config, err)
+			}
+			if mode == "json" {
+				return a.writeJSON(includeWorklogMetadata(worklogRecordJSON(item, config.Location), item.Metadata))
+			}
+			fields := []string{"id", "issue_key", "started_at", "duration_seconds", "description"}
+			return renderTable(a.stdout, []string{"ID", "ISSUE", "WINDOW", "DURATION", "DESCRIPTION"}, activeRows([]worklogs.LocalWorklog{item}, config.Location, fields, 0))
+		},
+	}
 }
 
 func (a *app) newWorklogsListCommand() *cobra.Command {
@@ -1014,9 +1048,10 @@ func (a *app) newWorklogsShiftCommand() *cobra.Command {
 	var ifMatch string
 
 	cmd := &cobra.Command{
-		Use:     "shift",
-		Short:   "Shift local worklog timestamps",
-		Example: "  workledger worklogs shift --issue PROJ-123 --today --by 15m\n  workledger worklogs shift --from 2026-05-14 --to 2026-05-16 --by -30m --dry",
+		Annotations: commandAnnotations("", recordActivity),
+		Use:         "shift",
+		Short:       "Shift local worklog timestamps",
+		Example:     "  workledger worklogs shift --issue PROJ-123 --today --by 15m\n  workledger worklogs shift --from 2026-05-14 --to 2026-05-16 --by -30m --preview",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, !dry, "worklogs shift")
@@ -1120,9 +1155,10 @@ func (a *app) newWorklogsApplyCommand() *cobra.Command {
 	var force bool
 
 	cmd := &cobra.Command{
-		Use:     "apply",
-		Short:   "Apply raw batch worklog additions",
-		Example: worklogsApplyExample + "\n\nEach add may include a metadata field with any JSON value.",
+		Annotations: commandAnnotations("", recordActivity),
+		Use:         "apply",
+		Short:       "Apply raw batch worklog additions",
+		Example:     worklogsApplyExample + "\n\nEach add may include a metadata field with any JSON value.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			if (filePath == "" && !stdin) || (filePath != "" && stdin) {
@@ -1212,9 +1248,10 @@ func (a *app) newWorklogsAddCommand(name string) *cobra.Command {
 	var metadataFlags worklogMetadataFlags
 
 	cmd := &cobra.Command{
-		Use:     name,
-		Short:   "Add a local worklog",
-		Example: worklogsAddExample + "\n  workledger worklogs add --fit --today --duration 20m --description 'Review changes' --metadata-file - --dry < metadata.json",
+		Annotations: commandAnnotations("", recordActivity),
+		Use:         name,
+		Short:       "Add a local worklog",
+		Example:     worklogsAddExample + "\n  workledger worklogs add --fit --today --duration 20m --description 'Review changes' --metadata-file - --preview < metadata.json",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			metadata, err := metadataFlags.read(cmd)
@@ -1393,10 +1430,12 @@ func (a *app) newWorklogsUpdateCommand() *cobra.Command {
 	var metadataFlags worklogMetadataFlags
 
 	cmd := &cobra.Command{
-		Use:     "update <id>",
-		Short:   "Update a local worklog",
-		Args:    cobra.ExactArgs(1),
-		Example: worklogsUpdateExample + "\n  workledger worklogs update <id> --metadata null --dry\n  workledger worklogs update <id> --clear-metadata --dry",
+		Annotations:       commandAnnotations("", recordActivity),
+		ValidArgsFunction: a.completeWorklogIDs,
+		Use:               "update <id>",
+		Short:             "Update a local worklog",
+		Args:              cobra.ExactArgs(1),
+		Example:           worklogsUpdateExample + "\n  workledger worklogs update <id> --metadata null --preview\n  workledger worklogs update <id> --clear-metadata --preview",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			metadata, err := metadataFlags.read(cmd)
@@ -1501,10 +1540,12 @@ func (a *app) newWorklogsDeleteCommand() *cobra.Command {
 	var yes bool
 
 	cmd := &cobra.Command{
-		Use:     "delete [id]",
-		Short:   "Delete local worklogs",
-		Args:    cobra.MaximumNArgs(1),
-		Example: "  workledger worklogs delete <id>\n  workledger worklogs delete --from 2026-05-14 --to 2026-05-16 --dry\n  workledger worklogs delete --created-within 15m --dry\n  workledger worklogs delete --created-within 15m --yes",
+		Annotations:       commandAnnotations("", recordActivity),
+		ValidArgsFunction: a.completeWorklogIDs,
+		Use:               "delete [id]",
+		Short:             "Delete local worklogs",
+		Args:              cobra.MaximumNArgs(1),
+		Example:           "  workledger worklogs delete <id>\n  workledger worklogs delete --from 2026-05-14 --to 2026-05-16 --preview\n  workledger worklogs delete --created-within 15m --preview\n  workledger worklogs delete --created-within 15m --yes",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, !dry, "worklogs delete")
@@ -1762,9 +1803,10 @@ func totalsStatusForJiraCloudError(err error) string {
 
 func (a *app) newIssuesCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "issues",
-		Short: "Manage local issues and epic groups",
-		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+		Annotations: commandAnnotations("usage.md#issues-epics-and-effort-budgets", 0),
+		Use:         "issues",
+		Short:       "Manage local issues and epic groups",
+		RunE:        func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	cmd.AddCommand(a.newIssuesListCommand())
 	cmd.AddCommand(a.newIssuesSetCommand())
@@ -1949,9 +1991,10 @@ func (a *app) newIssuesRefreshCommand() *cobra.Command {
 	var weekOffset int
 
 	cmd := &cobra.Command{
-		Use:     "refresh",
-		Short:   "Refresh local issue metadata from an adapter",
-		Example: "  workledger issues refresh --adapter jira-cloud --field max-estimate --today\n  workledger issues refresh --adapter jira-data-center --field max-estimate --from 2026-05-14 --to 2026-05-16",
+		Annotations: commandAnnotations("", recordActivity|requireNetwork),
+		Use:         "refresh",
+		Short:       "Refresh local issue metadata from an adapter",
+		Example:     "  workledger issues refresh --adapter jira-cloud --field max-estimate --today\n  workledger issues refresh --adapter jira-data-center --field max-estimate --from 2026-05-14 --to 2026-05-16",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			effective, service, cleanup, err := a.loadService(mode, true, "issues refresh")
@@ -2025,6 +2068,8 @@ func (a *app) newIssuesRefreshCommand() *cobra.Command {
 		To:           &to,
 		WeekOffset:   &weekOffset,
 	}, useDateWindowHelp)
+	addTrackerCompletions(cmd, jiraCompletionCandidates(), false)
+	mustRegisterFlagCompletion(cmd, "field", fixedCompletion(completionCandidate{value: "max-estimate", description: "Original estimate in seconds"}))
 	return cmd
 }
 
@@ -2193,6 +2238,7 @@ func (a *app) newTotalsCommand() *cobra.Command {
 	}, useDateWindowHelp)
 	cmd.Flags().BoolVar(&details, "details", false, "Show per-day totals")
 	cmd.Flags().StringVar(&progressMode, "progress", string(progress.ModeAuto), "Progress mode: auto, bar, plain, or off")
+	addTrackerCompletions(cmd, adapterCompletionCandidates(), true)
 	return cmd
 }
 
@@ -2374,8 +2420,9 @@ func (a *app) collectJiraDataTotalsItems(ctx context.Context, effective config.E
 
 func (a *app) newPlanCommand() *cobra.Command {
 	planCmd := &cobra.Command{
-		Use:   "plan",
-		Short: "Review and apply saved reconcile plans",
+		Annotations: commandAnnotations("synchronization.md", 0),
+		Use:         "plan",
+		Short:       "Review and apply saved reconcile plans",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -2416,10 +2463,11 @@ func (a *app) newPlanReconcileCommand(name string) *cobra.Command {
 	var progressMode string
 
 	cmd := &cobra.Command{
-		Use:     name,
-		Args:    cobra.NoArgs,
-		Short:   "Create a saved reconcile plan",
-		Example: planReconcileExample,
+		Annotations: commandAnnotations("", recordActivity|requireNetwork),
+		Use:         name,
+		Args:        cobra.NoArgs,
+		Short:       "Create a saved reconcile plan",
+		Example:     planReconcileExample,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			direction, err := resolveReconcileDirection(pull || name == "pull", push || name == "push")
@@ -2546,6 +2594,7 @@ func (a *app) newPlanReconcileCommand(name string) *cobra.Command {
 		WeekOffset:   &weekOffset,
 	}, useDateWindowHelp)
 	cmd.Flags().StringVar(&progressMode, "progress", string(progress.ModeAuto), "Progress mode: auto, bar, plain, or off")
+	addTrackerCompletions(cmd, adapterCompletionCandidates(), true)
 	return cmd
 }
 
@@ -2553,9 +2602,11 @@ func (a *app) newPlanShowCommand() *cobra.Command {
 	var showAll bool
 
 	cmd := &cobra.Command{
-		Use:   "show [plan-id]",
-		Short: "Show a saved plan",
-		Args:  cobra.MaximumNArgs(1),
+		Example:           commandExamples("workledger plan show", "workledger plan show PLAN_ID --all --json"),
+		ValidArgsFunction: a.completePlanIDs,
+		Use:               "show [plan-id]",
+		Short:             "Show a saved plan",
+		Args:              cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			effective, store, cleanup, err := a.loadStore(mode, false, "")
@@ -2691,9 +2742,12 @@ func (a *app) newPlanApplyCommand() *cobra.Command {
 	var progressMode, confirm string
 
 	cmd := &cobra.Command{
-		Use:   "apply <plan-id>",
-		Short: "Apply a saved plan",
-		Args:  cobra.ExactArgs(1),
+		Annotations:       commandAnnotations("", recordActivity),
+		Example:           commandExamples("workledger plan show PLAN_ID", "workledger plan apply PLAN_ID --confirm PLAN_ID --json"),
+		ValidArgsFunction: a.completePlanIDs,
+		Use:               "apply <plan-id>",
+		Short:             "Apply a saved plan",
+		Args:              cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			effective, store, cleanup, err := a.loadStore(mode, true, "plan apply")
@@ -2723,9 +2777,12 @@ func (a *app) newPlanRetryCommand() *cobra.Command {
 	var progressMode, confirm string
 
 	cmd := &cobra.Command{
-		Use:   "retry <plan-id>",
-		Short: "Retry saved ready plan items",
-		Args:  cobra.ExactArgs(1),
+		Annotations:       commandAnnotations("", recordActivity),
+		Example:           commandExamples("workledger plan show PLAN_ID", "workledger plan retry PLAN_ID --only failed --confirm PLAN_ID --json"),
+		ValidArgsFunction: a.completePlanIDs,
+		Use:               "retry <plan-id>",
+		Short:             "Retry saved ready plan items",
+		Args:              cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			if only != "failed" && only != "uncertain" {

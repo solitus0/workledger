@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/solitus0/workledger/internal/activity"
 	"github.com/solitus0/workledger/internal/config"
@@ -30,9 +31,10 @@ func (a *app) newActivityListCommand() *cobra.Command {
 	var limit int
 	var source, state string
 	cmd := &cobra.Command{
-		Use:   "list",
-		Short: "List recent CLI and TUI activity",
-		Args:  cobra.NoArgs,
+		Example: commandExamples("workledger activity list", "workledger activity list --source cli --limit 20 --json"),
+		Use:     "list",
+		Short:   "List recent CLI and TUI activity",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			if limit < 1 || limit > activity.RetentionLimit {
@@ -66,17 +68,26 @@ func (a *app) newActivityListCommand() *cobra.Command {
 	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum entries to return (1-500)")
 	cmd.Flags().StringVar(&source, "source", "", "Filter by source: cli or tui")
 	cmd.Flags().StringVar(&state, "state", "", "Filter by state")
+	mustRegisterFlagCompletion(cmd, "source", fixedCompletion(
+		completionCandidate{value: "cli", description: "CLI activity"},
+		completionCandidate{value: "tui", description: "TUI activity"},
+	))
+	mustRegisterFlagCompletion(cmd, "state", fixedCompletion(
+		completionCandidate{value: "running", description: "In progress"},
+		completionCandidate{value: "succeeded", description: "Completed successfully"},
+		completionCandidate{value: "failed", description: "Failed"},
+		completionCandidate{value: "partial", description: "Partially succeeded"},
+		completionCandidate{value: "canceled", description: "Canceled"},
+	))
 	return cmd
 }
 
-func (a *app) startCLIActivity(ctx context.Context, root *cobra.Command, args []string) *cliActivityRun {
-	operation, ok := activityOperation(root, args)
-	if !ok {
-		return nil
-	}
+func (a *app) startCLIActivity(ctx context.Context, cmd *cobra.Command) *cliActivityRun {
+	path := strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name()+" ")
+	operation := strings.ReplaceAll(path, " ", ".")
 	startedAt := time.Now().UTC()
-	summary := safeCLIActivitySummary(args)
-	attributes := safeCLIActivityAttributes(args)
+	attributes := safeCLIActivityAttributes(cmd.Flags())
+	summary := safeCLIActivitySummary(attributes)
 	service, store, ok := openActivityService()
 	if !ok {
 		return &cliActivityRun{entry: activity.Entry{Operation: operation, Summary: summary, Attributes: attributes, StartedAt: startedAt}}
@@ -136,27 +147,6 @@ func openActivityService() (*activity.Service, *sqlitestore.Store, bool) {
 	return activity.NewService(store), store, true
 }
 
-func activityOperation(root *cobra.Command, args []string) (string, bool) {
-	if len(args) == 0 || hasHelpArg(args) || strings.HasPrefix(args[0], "__complete") {
-		return "", false
-	}
-	cmd, _, err := root.Find(args)
-	if err != nil || cmd == root || !cmd.Runnable() || cmd.HasSubCommands() || hasPreviewArg(args) {
-		return "", false
-	}
-	path := strings.TrimPrefix(cmd.CommandPath(), root.Name()+" ")
-	switch cmd.Name() {
-	case "doctor", "setup", "add", "fit", "fill", "update", "apply", "assign", "delete", "clear", "restore", "shift", "set", "reconcile", "retry", "push", "pull", "refresh", "check", "init", "tui":
-	case "jira-cloud", "jira-data-center", "clockify":
-		if cmd.Parent().Name() != "setup" {
-			return "", false
-		}
-	default:
-		return "", false
-	}
-	return strings.ReplaceAll(path, " ", "."), true
-}
-
 var safeValueActivityFlags = map[string]struct{}{
 	"adapter": {}, "created-within": {}, "duration": {}, "field": {}, "from": {}, "instance": {}, "issue": {}, "issue-prefix": {}, "limit": {}, "only": {}, "route-profile": {}, "scope": {}, "source": {}, "state": {}, "to": {}, "trashed-within": {}, "week-offset": {},
 }
@@ -165,39 +155,30 @@ var safeBoolActivityFlags = map[string]struct{}{
 	"all": {}, "current-month": {}, "current-week": {}, "details": {}, "dry": {}, "fill": {}, "fit": {}, "force": {}, "fri": {}, "last-month": {}, "last-week": {}, "mon": {}, "no-lunch": {}, "overtime": {}, "pull": {}, "push": {}, "sat": {}, "sun": {}, "thu": {}, "today": {}, "tomorrow": {}, "tue": {}, "wed": {}, "yes": {}, "yesterday": {},
 }
 
-func safeCLIActivityAttributes(args []string) map[string]string {
-	result := map[string]string{}
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		if !strings.HasPrefix(arg, "--") {
-			continue
+func safeCLIActivityAttributes(flags *pflag.FlagSet) map[string]string {
+	result := make(map[string]string)
+	flags.Visit(func(flag *pflag.Flag) {
+		if _, ok := safeBoolActivityFlags[flag.Name]; ok {
+			if flag.Value.String() == "true" {
+				result[flag.Name] = "true"
+			}
+			return
 		}
-		nameValue := strings.TrimPrefix(arg, "--")
-		name, value, hasValue := strings.Cut(nameValue, "=")
-		if _, ok := safeBoolActivityFlags[name]; ok {
-			result[name] = "true"
-			continue
+		if _, ok := safeValueActivityFlags[flag.Name]; !ok {
+			return
 		}
-		if _, ok := safeValueActivityFlags[name]; !ok {
-			continue
-		}
-		if !hasValue && index+1 < len(args) && !strings.HasPrefix(args[index+1], "-") {
-			index++
-			value = args[index]
+		value := flag.Value.String()
+		if values, ok := flag.Value.(pflag.SliceValue); ok {
+			value = strings.Join(values.GetSlice(), ",")
 		}
 		if value != "" {
-			if previous := result[name]; previous != "" {
-				result[name] = previous + "," + value
-			} else {
-				result[name] = value
-			}
+			result[flag.Name] = value
 		}
-	}
+	})
 	return result
 }
 
-func safeCLIActivitySummary(args []string) string {
-	attributes := safeCLIActivityAttributes(args)
+func safeCLIActivitySummary(attributes map[string]string) string {
 	keys := make([]string, 0, len(attributes))
 	for key := range attributes {
 		keys = append(keys, key)
@@ -243,30 +224,4 @@ func isActivityState(value string) bool {
 	default:
 		return false
 	}
-}
-
-func hasHelpArg(args []string) bool {
-	return slicesContain(args, "--help") || slicesContain(args, "-h")
-}
-
-func slicesContain(values []string, wanted string) bool {
-	for _, value := range values {
-		if value == wanted {
-			return true
-		}
-	}
-	return false
-}
-
-func hasPreviewArg(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		switch arg {
-		case "--preview", "--preview=true", "--dry", "--dry=true", "-n", "-n=true":
-			return true
-		}
-	}
-	return false
 }

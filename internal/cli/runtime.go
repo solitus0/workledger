@@ -17,6 +17,33 @@ import (
 	"github.com/spf13/pflag"
 )
 
+const (
+	commandGuideAnnotation    = "workledger.guide"
+	commandActivityAnnotation = "workledger.activity"
+	commandNetworkAnnotation  = "workledger.network"
+)
+
+type commandTraits uint8
+
+const (
+	recordActivity commandTraits = 1 << iota
+	requireNetwork
+)
+
+func commandAnnotations(guide string, traits commandTraits) map[string]string {
+	annotations := make(map[string]string)
+	if guide != "" {
+		annotations[commandGuideAnnotation] = guide
+	}
+	if traits&recordActivity != 0 {
+		annotations[commandActivityAnnotation] = "true"
+	}
+	if traits&requireNetwork != 0 {
+		annotations[commandNetworkAnnotation] = "true"
+	}
+	return annotations
+}
+
 type plainOutput struct{ io.Writer }
 
 func (a *app) outputMode(cmd *cobra.Command) string {
@@ -67,7 +94,7 @@ func (a *app) prepareCommand(cmd *cobra.Command, _ []string) error {
 	if a.forceInteractive && a.noInput {
 		return a.fail(mode, 2, "validation_error", "choose one of --interactive or --no-input", nil)
 	}
-	if offline, _ := cmd.Flags().GetBool("offline"); offline && cmd.Annotations["network"] == "required" {
+	if offline, _ := cmd.Flags().GetBool("offline"); offline && cmd.Annotations[commandNetworkAnnotation] != "" {
 		return a.fail(mode, 5, "offline", "this command requires a tracker connection", nil)
 	}
 	if mode == "plain" {
@@ -83,8 +110,8 @@ func (a *app) prepareCommand(cmd *cobra.Command, _ []string) error {
 		cmd.SetContext(ctx)
 	}
 	a.started = true
-	if f := cmd.LocalNonPersistentFlags().Lookup("preview"); f == nil || f.Value.String() != "true" {
-		a.activityRun = a.startCLIActivity(cmd.Context(), cmd.Root(), a.args)
+	if preview, _ := cmd.Flags().GetBool("preview"); !preview && cmd.Annotations[commandActivityAnnotation] != "" {
+		a.activityRun = a.startCLIActivity(cmd.Context(), cmd)
 	}
 	return nil
 }
@@ -132,16 +159,10 @@ func (a *app) addCommandContracts(root *cobra.Command) {
 			cmd.Flags().Lookup("preview").NoOptDefVal = "true"
 			_ = cmd.Flags().MarkHidden("dry")
 		}
-		switch cmd.CommandPath() {
-		case "workledger status check", "workledger doctor", "workledger issues pull", "workledger issues refresh",
-			"workledger clockify mappings validate", "workledger plan reconcile", "workledger plan pull",
-			"workledger plan push":
-			cmd.Annotations = map[string]string{"network": "required"}
-		}
 		if cmd.Example == "" && !cmd.Hidden {
-			cmd.Example = examplesFor(cmd)
+			cmd.Example = defaultCommandExamples(cmd)
 		}
-		cmd.Example = strings.ReplaceAll(cmd.Example, "--dry", "--preview")
+		a.addStandardFlagCompletions(cmd)
 	})
 	help, _, _ := root.Find([]string{"help"})
 	var manual bool
@@ -226,26 +247,11 @@ func (a *app) docsURL(cmd *cobra.Command) string {
 		ref = "v" + strings.TrimPrefix(Version, "v")
 	}
 	guide := "cli.md"
-	switch {
-	case strings.HasPrefix(cmd.CommandPath(), "workledger plan"):
-		guide = "synchronization.md"
-	case strings.HasPrefix(cmd.CommandPath(), "workledger setup"),
-		strings.HasPrefix(cmd.CommandPath(), "workledger routing"),
-		strings.HasPrefix(cmd.CommandPath(), "workledger jira-"),
-		strings.HasPrefix(cmd.CommandPath(), "workledger clockify"):
-		guide = "configuration.md"
-	case strings.HasPrefix(cmd.CommandPath(), "workledger completion"):
-		guide = "installation.md#shell-completion"
-	case strings.HasPrefix(cmd.CommandPath(), "workledger presets"):
-		guide = "usage.md#reuse-recurring-activities"
-	case strings.HasPrefix(cmd.CommandPath(), "workledger trash"):
-		guide = "usage.md#recover-deleted-work"
-	case strings.HasPrefix(cmd.CommandPath(), "workledger issues"):
-		guide = "usage.md#issues-epics-and-effort-budgets"
-	case cmd.Name() == "tui":
-		guide = "keybindings.md"
-	case cmd.Name() == "config" || cmd.Name() == "init" || cmd.Name() == "status":
-		guide = "configuration.md#configuration-and-storage"
+	for current := cmd; current != nil; current = current.Parent() {
+		if path := current.Annotations[commandGuideAnnotation]; path != "" {
+			guide = path
+			break
+		}
 	}
 	return "https://github.com/solitus0/workledger/blob/" + ref + "/docs/" + guide
 }
@@ -294,81 +300,20 @@ func helpDescription(cmd *cobra.Command, commands []string) map[string]any {
 		"examples": strings.Split(strings.TrimSpace(cmd.Example), "\n"), "commands": commands, "flags": flags}
 }
 
-func examplesFor(cmd *cobra.Command) string {
+func commandExamples(examples ...string) string {
+	return "  " + strings.Join(examples, "\n  ")
+}
+
+func defaultCommandExamples(cmd *cobra.Command) string {
 	path := cmd.CommandPath()
-	switch path {
-	case "workledger":
-		return "  workledger status\n  workledger worklogs list --json\n  workledger help worklogs add --json"
-	case "workledger version":
-		return "  workledger version\n  workledger version --json"
-	case "workledger init":
-		return "  workledger init\n  workledger init --json"
-	case "workledger config":
-		return "  workledger config\n  workledger config --origin --json"
-	case "workledger plan apply":
-		return "  workledger plan show PLAN_ID\n  workledger plan apply PLAN_ID --confirm PLAN_ID --json"
-	case "workledger plan retry":
-		return "  workledger plan show PLAN_ID\n  workledger plan retry PLAN_ID --only failed --confirm PLAN_ID --json"
-	case "workledger status", "workledger status check":
-		return "  " + path + "\n  " + path + " --json"
-	case "workledger activity list":
-		return "  workledger activity list\n  workledger activity list --source cli --limit 20 --json"
-	case "workledger clockify", "workledger clockify mappings", "workledger clockify mappings validate":
-		return "  workledger clockify mappings validate\n  workledger clockify mappings validate --json"
-	case "workledger completion":
-		return "  workledger completion bash\n  workledger completion powershell"
-	case "workledger completion bash":
-		return "  workledger completion bash > workledger.bash\n  source <(workledger completion bash)"
-	case "workledger completion fish":
-		return "  workledger completion fish > workledger.fish\n  workledger completion fish | source"
-	case "workledger completion powershell":
-		return "  workledger completion powershell > workledger.ps1\n  workledger completion powershell | Out-String | Invoke-Expression"
-	case "workledger completion zsh":
-		return "  workledger completion zsh > _workledger\n  workledger completion zsh | head"
-	case "workledger clockify setup", "workledger setup clockify":
-		args := " --workspace-id WORKSPACE_ID --user-id USER_ID"
-		return "  " + path + args + "\n  " + path + args + " --project-map PROJ=Engineering --json"
-	case "workledger jira-cloud", "workledger jira-cloud add", "workledger setup jira-cloud", "workledger setup":
-		command := "workledger jira-cloud add product"
-		if path == "workledger setup jira-cloud" {
-			command = path + " --instance product"
-		}
-		command += " --base-url https://example.atlassian.net --email user@example.com --token-env JIRA_TOKEN --issue-prefix PROJ"
-		return "  " + command + "\n  " + command + " --issue-prefix APP --json"
-	case "workledger jira-data-center", "workledger jira-data-center add", "workledger setup jira-data-center":
-		command := "workledger jira-data-center add internal"
-		if path == "workledger setup jira-data-center" {
-			command = path + " --instance internal"
-		}
-		command += " --base-url https://jira.example.test --token-env JIRA_DC_TOKEN --issue-prefix OPS"
-		return "  " + command + "\n  " + command + " --issue-prefix APP --json"
-	case "workledger route", "workledger route explain", "workledger routing explain":
-		return "  workledger routing explain PROJ-123\n  workledger routing explain PROJ-123 --json"
-	case "workledger routing list":
-		return "  workledger routing list\n  workledger routing list --json"
-	case "workledger tui":
-		return "  workledger tui\n  workledger tui --no-color"
-	case "workledger plan show":
-		return "  workledger plan show\n  workledger plan show PLAN_ID --all --json"
-	case "workledger presets delete":
-		return "  workledger presets delete daily-sync\n  workledger presets delete daily-sync --yes --json"
-	case "workledger presets list":
-		return "  workledger presets list\n  workledger presets list --json"
-	case "workledger presets show":
-		return "  workledger presets show daily-sync\n  workledger presets show daily-sync --json"
-	case "workledger presets update":
-		return "  workledger presets update daily-sync --start 10:30\n  workledger presets update daily-sync --duration 20m --json"
-	case "workledger worklogs show":
-		return "  workledger worklogs show WORKLOG_ID\n  workledger worklogs show WORKLOG_ID --json"
-	}
 	if cmd.HasSubCommands() {
 		for _, child := range cmd.Commands() {
 			if child.Name() == "list" {
-				return "  " + path + " list\n  " + path + " list --json"
+				return commandExamples(path+" list", path+" list --json")
 			}
 		}
 	}
-	return "  " + path + " --help\n  workledger help " + strings.TrimPrefix(path, "workledger ") + " --json"
+	return commandExamples(path+" --help", "workledger help "+strings.TrimPrefix(path, "workledger ")+" --json")
 }
 
 func (a *app) flagError(cmd *cobra.Command, err error) error {
@@ -473,29 +418,6 @@ func (a *app) renderConfigOrigins(cmd *cobra.Command, mode string, config config
 		return a.writeJSON(map[string]any{"items": items})
 	}
 	return renderTable(a.stdout, []string{"FIELD", "VALUE", "ORIGIN"}, rows)
-}
-
-func (a *app) newWorklogsShowCommand() *cobra.Command {
-	return &cobra.Command{
-		Use: "show <id>", Short: "Show one local worklog", Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			mode := a.outputMode(cmd)
-			config, service, close, err := a.loadService(mode, false, "")
-			if err != nil {
-				return err
-			}
-			defer close()
-			item, err := service.Show(cmd.Context(), args[0])
-			if err != nil {
-				return a.handleWorklogError(mode, config, err)
-			}
-			if mode == "json" {
-				return a.writeJSON(includeWorklogMetadata(worklogRecordJSON(item, config.Location), item.Metadata))
-			}
-			fields := []string{"id", "issue_key", "started_at", "duration_seconds", "description"}
-			return renderTable(a.stdout, []string{"ID", "ISSUE", "WINDOW", "DURATION", "DESCRIPTION"}, activeRows([]worklogs.LocalWorklog{item}, config.Location, fields, 0))
-		},
-	}
 }
 
 var plainEscapes = strings.NewReplacer("\\", "\\\\", "\t", "\\t", "\r", "\\r", "\n", "\\n")

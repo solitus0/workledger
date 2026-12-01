@@ -25,10 +25,12 @@ type completionCandidate struct {
 
 func (a *app) newCompletionCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "completion",
-		Short: "Generate a shell completion script",
-		Long:  "Generate a Workledger completion script for Bash, Zsh, Fish, or PowerShell.",
-		Args:  cobra.NoArgs,
+		Annotations: commandAnnotations("installation.md#shell-completion", 0),
+		Example:     commandExamples("workledger completion bash", "workledger completion powershell"),
+		Use:         "completion",
+		Short:       "Generate a shell completion script",
+		Long:        "Generate a Workledger completion script for Bash, Zsh, Fish, or PowerShell.",
+		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -43,10 +45,22 @@ func (a *app) newCompletionCommand() *cobra.Command {
 }
 
 func (a *app) newShellCompletionCommand(shell string) *cobra.Command {
+	examples := "  workledger completion " + shell
+	switch shell {
+	case "bash":
+		examples = commandExamples("workledger completion bash > workledger.bash", "source <(workledger completion bash)")
+	case "fish":
+		examples = commandExamples("workledger completion fish > workledger.fish", "workledger completion fish | source")
+	case "powershell":
+		examples = commandExamples("workledger completion powershell > workledger.ps1", "workledger completion powershell | Out-String | Invoke-Expression")
+	case "zsh":
+		examples = commandExamples("workledger completion zsh > _workledger", "workledger completion zsh | head")
+	}
 	return &cobra.Command{
-		Use:   shell,
-		Short: "Generate the completion script for " + shell,
-		Args:  cobra.NoArgs,
+		Use:     shell,
+		Example: examples,
+		Short:   "Generate the completion script for " + shell,
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			jsonSelected, _ := cmd.Flags().GetBool("json")
 			requested, _ := cmd.Flags().GetString("output")
@@ -78,89 +92,48 @@ func writeCompletion(root *cobra.Command, shell string, out io.Writer) error {
 	}
 }
 
-func (a *app) configureCompletions(root *cobra.Command) {
-	outputModes := []completionCandidate{
-		{value: "table", description: "Human-readable table output"},
-		{value: "json", description: "Machine-readable JSON output"},
-		{value: "plain", description: "Headerless records"},
+var outputCompletionCandidates = []completionCandidate{
+	{value: "table", description: "Human-readable table output"},
+	{value: "json", description: "Machine-readable JSON output"},
+	{value: "plain", description: "Headerless records"},
+}
+
+func (a *app) addStandardFlagCompletions(cmd *cobra.Command) {
+	if cmd.LocalNonPersistentFlags().Lookup("epic") != nil {
+		mustRegisterFlagCompletion(cmd, "epic", a.completeEpicNames)
 	}
-	mustRegisterFlagCompletion(root, "output", fixedCompletion(outputModes...))
+	if cmd.LocalNonPersistentFlags().Lookup("issue") != nil {
+		mustRegisterFlagCompletion(cmd, "issue", a.completeIssueKeys)
+	}
+	if cmd.LocalNonPersistentFlags().Lookup("progress") != nil {
+		mustRegisterFlagCompletion(cmd, "progress", fixedCompletion(
+			completionCandidate{value: "auto", description: "Select progress mode automatically"},
+			completionCandidate{value: "bar", description: "Interactive progress bar"},
+			completionCandidate{value: "plain", description: "Plain progress events"},
+			completionCandidate{value: "off", description: "Disable progress output"},
+		))
+	}
+	if cmd.LocalNonPersistentFlags().Lookup("only") != nil {
+		mustRegisterFlagCompletion(cmd, "only", fixedCompletion(
+			completionCandidate{value: "failed", description: "Retry failed items"},
+			completionCandidate{value: "uncertain", description: "Retry uncertain items"},
+		))
+	}
+	if cmd.LocalNonPersistentFlags().Lookup("scope") != nil {
+		mustRegisterFlagCompletion(cmd, "scope", fixedCompletion(completionCandidate{value: "local", description: "Local trash"}, completionCandidate{value: "remote", description: "Remote audit trash"}))
+	}
+}
 
-	visitCommands(root, func(cmd *cobra.Command) {
-		if cmd.LocalNonPersistentFlags().Lookup("epic") != nil {
-			mustRegisterFlagCompletion(cmd, "epic", a.completeEpicNames)
-		}
-		if cmd.LocalNonPersistentFlags().Lookup("issue") != nil {
-			mustRegisterFlagCompletion(cmd, "issue", a.completeIssueKeys)
-		}
-		if cmd.LocalNonPersistentFlags().Lookup("progress") != nil {
-			mustRegisterFlagCompletion(cmd, "progress", fixedCompletion(
-				completionCandidate{value: "auto", description: "Select progress mode automatically"},
-				completionCandidate{value: "bar", description: "Interactive progress bar"},
-				completionCandidate{value: "plain", description: "Plain progress events"},
-				completionCandidate{value: "off", description: "Disable progress output"},
-			))
-		}
-		if cmd.LocalNonPersistentFlags().Lookup("only") != nil {
-			mustRegisterFlagCompletion(cmd, "only", fixedCompletion(
-				completionCandidate{value: "failed", description: "Retry failed items"},
-				completionCandidate{value: "uncertain", description: "Retry uncertain items"},
-			))
-		}
-		if cmd.LocalNonPersistentFlags().Lookup("scope") != nil {
-			mustRegisterFlagCompletion(cmd, "scope", fixedCompletion(completionCandidate{value: "local", description: "Local trash"}, completionCandidate{value: "remote", description: "Remote audit trash"}))
-		}
-		if cmd.CommandPath() == "workledger activity list" {
-			mustRegisterFlagCompletion(cmd, "source", fixedCompletion(
-				completionCandidate{value: "cli", description: "CLI activity"},
-				completionCandidate{value: "tui", description: "TUI activity"},
-			))
-			mustRegisterFlagCompletion(cmd, "state", fixedCompletion(
-				completionCandidate{value: "running", description: "In progress"},
-				completionCandidate{value: "succeeded", description: "Completed successfully"},
-				completionCandidate{value: "failed", description: "Failed"},
-				completionCandidate{value: "partial", description: "Partially succeeded"},
-				completionCandidate{value: "canceled", description: "Canceled"},
-			))
-		}
-
-		switch cmd.CommandPath() {
-		case "workledger worklogs update", "workledger worklogs delete", "workledger worklogs assign":
-			cmd.ValidArgsFunction = a.completeWorklogIDs
-		case "workledger trash restore":
-			cmd.ValidArgsFunction = a.completeTrashIDs
-		case "workledger trash delete":
-			cmd.ValidArgsFunction = a.completeAllTrashIDs
-		case "workledger plan show", "workledger plan apply", "workledger plan retry":
-			cmd.ValidArgsFunction = a.completePlanIDs
-		case "workledger presets show", "workledger presets update", "workledger presets delete", "workledger presets apply":
-			cmd.ValidArgsFunction = a.completePresetNames
-		case "workledger route explain":
-			cmd.ValidArgsFunction = a.completeIssueKeyArgs
-		case "workledger issues refresh", "workledger issues pull":
-			mustRegisterFlagCompletion(cmd, "adapter", fixedCompletion(
-				completionCandidate{value: "jira-cloud", description: "Jira Cloud"},
-				completionCandidate{value: "jira-data-center", description: "Jira Data Center"},
-			))
-			if cmd.LocalNonPersistentFlags().Lookup("field") != nil {
-				mustRegisterFlagCompletion(cmd, "field", fixedCompletion(
-					completionCandidate{value: "max-estimate", description: "Original estimate in seconds"},
-				))
-			}
-			if cmd.LocalNonPersistentFlags().Lookup("output") != nil {
-				mustRegisterFlagCompletion(cmd, "output", fixedCompletion(append(outputModes, completionCandidate{value: "plain", description: "One changed issue key per line"})...))
-			}
-			mustRegisterFlagCompletion(cmd, "instance", a.completeConfiguredInstances)
-		case "workledger totals":
-			mustRegisterFlagCompletion(cmd, "adapter", fixedCompletion(adapterCompletionCandidates()...))
-			mustRegisterFlagCompletion(cmd, "instance", a.completeConfiguredInstances)
-			mustRegisterFlagCompletion(cmd, "route-profile", a.completeRouteProfiles)
-		case "workledger plan reconcile":
-			mustRegisterFlagCompletion(cmd, "adapter", fixedCompletion(adapterCompletionCandidates()...))
-			mustRegisterFlagCompletion(cmd, "instance", a.completeConfiguredInstances)
-			mustRegisterFlagCompletion(cmd, "route-profile", a.completeRouteProfiles)
-		}
+func addTrackerCompletions(cmd *cobra.Command, adapters []completionCandidate, routeProfiles bool) {
+	mustRegisterFlagCompletion(cmd, "adapter", fixedCompletion(adapters...))
+	mustRegisterFlagCompletion(cmd, "instance", func(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
+		return completeConfiguredInstances(cmd, allowedAdapterFamilies(cmd, adapters), prefix)
 	})
+	if routeProfiles {
+		mustRegisterFlagCompletion(cmd, "route-profile", func(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
+			return completeRouteProfiles(cmd, allowedAdapterFamilies(cmd, adapters), prefix)
+		})
+	}
 }
 
 func (a *app) completePresetNames(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
@@ -243,8 +216,11 @@ func fixedCompletion(candidates ...completionCandidate) cobra.CompletionFunc {
 }
 
 func adapterCompletionCandidates() []completionCandidate {
+	return append([]completionCandidate{{value: "clockify", description: "Clockify"}}, jiraCompletionCandidates()...)
+}
+
+func jiraCompletionCandidates() []completionCandidate {
 	return []completionCandidate{
-		{value: "clockify", description: "Clockify"},
 		{value: "jira-cloud", description: "Jira Cloud"},
 		{value: "jira-data-center", description: "Jira Data Center"},
 	}
@@ -293,10 +269,18 @@ func sanitizeCompletionText(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
-func (a *app) completeWorklogIDs(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	if len(args) > 0 && cmd.Name() != "assign" {
+func (a *app) completeWorklogIDs(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
+	return worklogIDCandidates(args, toComplete, false)
+}
+
+func (a *app) completeAssignableWorklogIDs(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	return worklogIDCandidates(args, toComplete, true)
+}
+
+func worklogIDCandidates(args []string, toComplete string, unassignedOnly bool) ([]string, cobra.ShellCompDirective) {
 	effective, service, cleanup, ok := completionWorklogService()
 	if !ok {
 		return nil, cobra.ShellCompDirectiveNoFileComp
@@ -313,7 +297,7 @@ func (a *app) completeWorklogIDs(cmd *cobra.Command, args []string, toComplete s
 		selected[id] = struct{}{}
 	}
 	for _, item := range items {
-		if cmd.Name() == "assign" && item.IssueKey != "" {
+		if unassignedOnly && item.IssueKey != "" {
 			continue
 		}
 		description := fmt.Sprintf("%s · %s · %s", worklogs.DisplayIssueKey(item.IssueKey), item.StartedAtUTC.In(effective.Location).Format("2006-01-02 15:04"), item.Description)
@@ -369,12 +353,11 @@ func (a *app) completeIssueKeyArgs(cmd *cobra.Command, args []string, toComplete
 	return a.completeIssueKeys(cmd, args, toComplete)
 }
 
-func (a *app) completeConfiguredInstances(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+func completeConfiguredInstances(cmd *cobra.Command, allowed map[string]struct{}, toComplete string) ([]string, cobra.ShellCompDirective) {
 	effective, err := config.LoadEffective()
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	allowed := supportedAdapterFamilies(cmd)
 	selected := selectedStringArrayFlagValues(cmd, "instance")
 	byName := map[string][]string{}
 	if _, ok := allowed["clockify"]; ok && effective.File.Clockify != nil {
@@ -393,12 +376,11 @@ func (a *app) completeConfiguredInstances(cmd *cobra.Command, _ []string, toComp
 	return renderNamedScopes(byName, toComplete, selected), cobra.ShellCompDirectiveNoFileComp
 }
 
-func (a *app) completeRouteProfiles(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+func completeRouteProfiles(cmd *cobra.Command, allowed map[string]struct{}, toComplete string) ([]string, cobra.ShellCompDirective) {
 	effective, err := config.LoadEffective()
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	allowed := supportedAdapterFamilies(cmd)
 	selectedInstances := selectedFlagValueSet(cmd, "instance")
 	byName := map[string][]string{}
 	if _, ok := allowed["jira-cloud"]; ok && effective.File.JiraCloud != nil {
@@ -410,20 +392,13 @@ func (a *app) completeRouteProfiles(cmd *cobra.Command, _ []string, toComplete s
 	return renderNamedScopes(byName, toComplete, nil), cobra.ShellCompDirectiveNoFileComp
 }
 
-func supportedAdapterFamilies(cmd *cobra.Command) map[string]struct{} {
-	allowed := map[string]struct{}{}
-	values := selectedFlagValueSet(cmd, "adapter")
-	if len(values) > 0 {
-		return values
+func allowedAdapterFamilies(cmd *cobra.Command, defaults []completionCandidate) map[string]struct{} {
+	if selected := selectedFlagValueSet(cmd, "adapter"); len(selected) > 0 {
+		return selected
 	}
-	switch cmd.CommandPath() {
-	case "workledger issues refresh", "workledger issues pull":
-		allowed["jira-cloud"] = struct{}{}
-		allowed["jira-data-center"] = struct{}{}
-	default:
-		allowed["clockify"] = struct{}{}
-		allowed["jira-cloud"] = struct{}{}
-		allowed["jira-data-center"] = struct{}{}
+	allowed := make(map[string]struct{}, len(defaults))
+	for _, candidate := range defaults {
+		allowed[candidate.value] = struct{}{}
 	}
 	return allowed
 }

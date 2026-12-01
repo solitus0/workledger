@@ -140,10 +140,12 @@ func TestDynamicCompletionUsesOnlyLocalActiveData(t *testing.T) {
 	seedSavedPlan(t, savedPlanSeed{planID: "plan-old", itemID: "item-old", direction: "push", adapter: "clockify", target: "APP-10", action: "create", payloadJSON: `[]`, createdAt: "2026-05-01T12:00:00Z"})
 	seedSavedPlan(t, savedPlanSeed{planID: "plan-new", itemID: "item-new", direction: "push", adapter: "clockify", target: "OPS-20", action: "create", payloadJSON: `[]`, createdAt: "2026-05-02T12:00:00Z"})
 
-	worklogResult := runCompletion(t, "worklogs", "update", firstID[:8])
-	assertCompletionContains(t, worklogResult, firstID)
-	if containsString(completionValues(worklogResult.stdout), secondID) || containsString(completionValues(worklogResult.stdout), "trashed-only") {
-		t.Fatalf("worklog completion leaked a nonmatching or trashed ID: %s", worklogResult.stdout)
+	for _, operation := range []string{"show", "update"} {
+		worklogResult := runCompletion(t, "worklogs", operation, firstID[:8])
+		assertCompletionContains(t, worklogResult, firstID)
+		if containsString(completionValues(worklogResult.stdout), secondID) || containsString(completionValues(worklogResult.stdout), "trashed-only") {
+			t.Fatalf("worklog completion leaked a nonmatching or trashed ID: %s", worklogResult.stdout)
+		}
 	}
 	trashResult := runCompletion(t, "trash", "restore", "trashed-")
 	assertCompletionContains(t, trashResult, "trashed-only")
@@ -216,6 +218,10 @@ func TestConfiguredInstanceAndRouteProfileCompletionRespectsSelection(t *testing
 	profiles := runCompletion(t, "plan", "reconcile", "--adapter", "jira-cloud", "--instance", "product", "--route-profile", "r")
 	assertCompletionContains(t, profiles, "reporting")
 
+	for _, direction := range []string{"pull", "push"} {
+		result := runCompletion(t, "plan", direction, "--adapter", "jira-cloud", "--instance", "pro")
+		assertCompletionContains(t, result, "product")
+	}
 	clockifyProfiles := runCompletion(t, "plan", "reconcile", "--adapter", "clockify", "--route-profile", "")
 	if values := completionValues(clockifyProfiles.stdout); len(values) != 0 {
 		t.Fatalf("Clockify must not offer Jira route profiles, got %#v", values)

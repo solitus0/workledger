@@ -14,9 +14,10 @@ import (
 func (a *app) newIssuesPullCommand() *cobra.Command {
 	var adapter, instance string
 	cmd := &cobra.Command{
-		Use:   "pull",
-		Short: "Import Jira issues assigned to the authenticated user",
-		Long:  "Import assigned Jira issues into the local catalog, including issues without worklogs. By default, check all configured Jira instances and honor their ownership routes and pull exclusions. List only issues created or updated by the pull.",
+		Annotations: commandAnnotations("", recordActivity|requireNetwork),
+		Use:         "pull",
+		Short:       "Import Jira issues assigned to the authenticated user",
+		Long:        "Import assigned Jira issues into the local catalog, including issues without worklogs. By default, check all configured Jira instances and honor their ownership routes and pull exclusions. List only issues created or updated by the pull.",
 		Example: "  workledger issues pull\n" +
 			"  workledger issues pull --adapter jira-cloud --instance product --output json\n" +
 			"  workledger issues pull --output plain",
@@ -43,6 +44,7 @@ func (a *app) newIssuesPullCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&adapter, "adapter", "", "Limit to jira-cloud or jira-data-center")
 	cmd.Flags().StringVar(&instance, "instance", "", "Limit to one configured Jira instance")
+	addTrackerCompletions(cmd, jiraCompletionCandidates(), false)
 	return cmd
 }
 

@@ -30,7 +30,7 @@ Placement rule:
 - [ ] FUNC-013a: Root help shall expose a Workledger-owned `completion` command.
 - [ ] FUNC-013b: `workledger completion` shall generate scripts for Bash, Zsh, Fish, and PowerShell. Explicit JSON mode shall wrap the shell and script fields in an object.
 - [ ] FUNC-013c: Completion script generation shall write the generated script to stdout and shall not require config or initialized SQLite storage.
-- [ ] FUNC-013e: Shell completion shall suggest fixed CLI enum values plus locally known worklog IDs, plan IDs, issue keys, local epic names, configured adapter instances, and configured Jira route profiles where relevant.
+- [ ] FUNC-013e: Shell completion shall suggest fixed CLI enum values plus locally known worklog IDs, plan IDs, issue keys, local epic names, configured adapter instances, and configured Jira route profiles where relevant, including IDs for `worklogs show` and configured instances for both `plan pull` and `plan push`.
 - [ ] FUNC-013f: Missing or invalid local config or storage shall suppress only affected dynamic completion candidates without emitting an operator-facing error.
 - [ ] FUNC-013g: Locally known issue-key completion shall use the durable local issue catalog; rank used keys by latest active worklog `created_at`, unused issues by latest local update or cache refresh, and ties by issue key.
 

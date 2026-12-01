@@ -13,8 +13,9 @@ import (
 
 func (a *app) newTrashCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "trash",
-		Short: "Inspect archived trashed worklogs",
+		Annotations: commandAnnotations("usage.md#recover-deleted-work", 0),
+		Use:         "trash",
+		Short:       "Inspect archived trashed worklogs",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -35,8 +36,10 @@ func (a *app) newTrashDeleteCommand() *cobra.Command {
 	var weekOffset int
 	var dry, yes bool
 	cmd := &cobra.Command{
-		Use: "delete [id]", Short: "Permanently delete trashed worklogs", Args: cobra.MaximumNArgs(1),
-		Example: "  workledger trash delete <id> --dry\n  workledger trash delete <id> --yes\n  workledger trash delete --issue PROJ-123 --today --dry\n  workledger trash delete --scope local --trashed-within 15m --yes",
+		Annotations:       commandAnnotations("", recordActivity),
+		ValidArgsFunction: a.completeAllTrashIDs,
+		Use:               "delete [id]", Short: "Permanently delete trashed worklogs", Args: cobra.MaximumNArgs(1),
+		Example: "  workledger trash delete <id> --preview\n  workledger trash delete <id> --yes\n  workledger trash delete --issue PROJ-123 --today --preview\n  workledger trash delete --scope local --trashed-within 15m --yes",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			if dry && yes {
@@ -101,7 +104,8 @@ func (a *app) newTrashClearCommand() *cobra.Command {
 	var dry, yes bool
 	var confirm string
 	cmd := &cobra.Command{
-		Use: "clear", Short: "Permanently delete all trash", Args: cobra.NoArgs,
+		Annotations: commandAnnotations("", recordActivity),
+		Use:         "clear", Short: "Permanently delete all trash", Args: cobra.NoArgs,
 		Example: "  workledger trash clear --preview\n  workledger trash clear --confirm all-trash",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
@@ -156,8 +160,10 @@ func (a *app) newTrashRestoreCommand() *cobra.Command {
 	var weekOffset int
 	var dry, yes bool
 	cmd := &cobra.Command{
-		Use: "restore [id]", Short: "Restore local trashed worklogs", Args: cobra.MaximumNArgs(1),
-		Example: "  workledger trash restore <id>\n  workledger trash restore --today --dry\n  workledger trash restore --from 2026-05-14 --to 2026-05-16 --yes",
+		Annotations:       commandAnnotations("", recordActivity),
+		ValidArgsFunction: a.completeTrashIDs,
+		Use:               "restore [id]", Short: "Restore local trashed worklogs", Args: cobra.MaximumNArgs(1),
+		Example: "  workledger trash restore <id>\n  workledger trash restore --today --preview\n  workledger trash restore --from 2026-05-14 --to 2026-05-16 --yes",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			cfg, service, cleanup, err := a.loadService(mode, !dry, "trash restore")

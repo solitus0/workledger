@@ -13,7 +13,9 @@ import (
 )
 
 func (a *app) newPresetsCommand() *cobra.Command {
-	cmd := &cobra.Command{Use: "presets", Short: "Manage reusable worklog presets", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
+	cmd := &cobra.Command{
+		Annotations: commandAnnotations("usage.md#reuse-recurring-activities", 0),
+		Use:         "presets", Short: "Manage reusable worklog presets", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
 	cmd.AddCommand(a.newPresetAddCommand(), a.newPresetListCommand(), a.newPresetShowCommand(), a.newPresetUpdateCommand(), a.newPresetDeleteCommand(), a.newPresetApplyCommand())
 	return cmd
 }
@@ -21,7 +23,8 @@ func (a *app) newPresetsCommand() *cobra.Command {
 func (a *app) newPresetAddCommand() *cobra.Command {
 	var issue, start, duration, description string
 	cmd := &cobra.Command{
-		Use: "add <slug>", Short: "Add a worklog preset", Args: cobra.ExactArgs(1),
+		Annotations: commandAnnotations("", recordActivity),
+		Use:         "add <slug>", Short: "Add a worklog preset", Args: cobra.ExactArgs(1),
 		Example: `  workledger presets add daily-standup --issue PROJ-123 --start 09:45 --duration 15m --description "Daily standup"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
@@ -46,7 +49,8 @@ func (a *app) newPresetAddCommand() *cobra.Command {
 
 func (a *app) newPresetListCommand() *cobra.Command {
 	return &cobra.Command{
-		Use: "list", Short: "List worklog presets", Args: cobra.NoArgs,
+		Example: commandExamples("workledger presets list", "workledger presets list --json"),
+		Use:     "list", Short: "List worklog presets", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			mode := a.outputMode(cmd)
 			_, service, cleanup, err := a.loadPresetService(mode, false, "")
@@ -76,7 +80,9 @@ func (a *app) newPresetListCommand() *cobra.Command {
 
 func (a *app) newPresetShowCommand() *cobra.Command {
 	return &cobra.Command{
-		Use: "show <slug>", Short: "Show a worklog preset", Args: cobra.ExactArgs(1),
+		Example:           commandExamples("workledger presets show daily-sync", "workledger presets show daily-sync --json"),
+		ValidArgsFunction: a.completePresetNames,
+		Use:               "show <slug>", Short: "Show a worklog preset", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			_, service, cleanup, err := a.loadPresetService(mode, false, "")
@@ -96,7 +102,10 @@ func (a *app) newPresetShowCommand() *cobra.Command {
 func (a *app) newPresetUpdateCommand() *cobra.Command {
 	var name, issue, start, duration, description string
 	cmd := &cobra.Command{
-		Use: "update <slug>", Short: "Update a worklog preset", Args: cobra.ExactArgs(1),
+		Annotations:       commandAnnotations("", recordActivity),
+		Example:           commandExamples("workledger presets update daily-sync --start 10:30", "workledger presets update daily-sync --duration 20m --json"),
+		ValidArgsFunction: a.completePresetNames,
+		Use:               "update <slug>", Short: "Update a worklog preset", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			cfg, service, cleanup, err := a.loadPresetService(mode, true, "presets update")
@@ -126,7 +135,10 @@ func (a *app) newPresetUpdateCommand() *cobra.Command {
 func (a *app) newPresetDeleteCommand() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
-		Use: "delete <slug>", Short: "Delete a worklog preset", Args: cobra.ExactArgs(1),
+		Annotations:       commandAnnotations("", recordActivity),
+		Example:           commandExamples("workledger presets delete daily-sync", "workledger presets delete daily-sync --yes --json"),
+		ValidArgsFunction: a.completePresetNames,
+		Use:               "delete <slug>", Short: "Delete a worklog preset", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			if err := a.ensureConfirmation(cmd, yes, "Permanently delete preset "+args[0]); err != nil {
@@ -155,8 +167,10 @@ func (a *app) newPresetApplyCommand() *cobra.Command {
 	var date, issue, start, duration, description string
 	var dry, force bool
 	cmd := &cobra.Command{
-		Use: "apply <slug>", Short: "Apply a preset to one local day", Args: cobra.ExactArgs(1),
-		Example: "  workledger presets apply daily-standup --date tomorrow\n  workledger presets apply daily-standup --date 2026-09-07 --start 10:00 --dry",
+		Annotations:       commandAnnotations("", recordActivity),
+		ValidArgsFunction: a.completePresetNames,
+		Use:               "apply <slug>", Short: "Apply a preset to one local day", Args: cobra.ExactArgs(1),
+		Example: "  workledger presets apply daily-standup --date tomorrow\n  workledger presets apply daily-standup --date 2026-09-07 --start 10:00 --preview",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := a.outputMode(cmd)
 			cfg, service, cleanup, err := a.loadPresetService(mode, !dry, "presets apply")
