@@ -361,6 +361,7 @@ Placement rule:
 - [ ] NFR-281a: Clockify totals output shall report the implicit runtime instance name `clockify` in `instance`.
 - [ ] NFR-282: Successful bare totals `items[]` entries shall include `summary` and `days`.
 - [ ] NFR-283: Failed bare totals `items[]` entries shall include `status` and `message`.
+- [ ] NFR-283a: Bare totals table and JSON output shall report Jira Cloud HTTP failures with the HTTP status code, standard reason phrase where defined, and a bounded, single-line diagnostic when available. Diagnostics shall omit HTML error pages and oversized response bodies.
 - [ ] NFR-284: Totals table output shall render columns `DATE`, `LOCAL`, `REMOTE`, `DELTA`, and `STATE` for explicit single-result output.
 - [ ] NFR-285: Totals table output shall append one final `TOTAL` row with aggregate local, remote, and delta values plus overall state.
 - [ ] NFR-286: Totals table output shall append one final summary line naming the adapter, effective selected range, effective timezone, and overall state.

@@ -2197,7 +2197,9 @@ func TestTotalsBareContinuesRenderingWhenOneAdapterFails(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	jiraCloudServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/rest/api/3/myself" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, "<html><body>"+strings.Repeat("Jira web resource ", 4096)+"</body></html>")
 			return
 		}
 		t.Fatalf("unexpected request path %s", r.URL.Path)
@@ -2261,11 +2263,22 @@ func TestTotalsBareContinuesRenderingWhenOneAdapterFails(t *testing.T) {
 	if items[0]["adapter"] != "clockify" || items[0]["summary"] == nil {
 		t.Fatalf("expected successful clockify item, got %v", items[0])
 	}
-	if items[1]["adapter"] != "jira-cloud" || items[1]["instance"] != "product" || items[1]["status"] != "auth_error" {
-		t.Fatalf("expected jira cloud auth failure item, got %v", items[1])
+	const authMessage = "jira cloud request failed: 401 Unauthorized"
+	if items[1]["adapter"] != "jira-cloud" || items[1]["instance"] != "product" || items[1]["status"] != "auth_error" || items[1]["message"] != authMessage {
+		t.Fatal("expected jira cloud auth failure item with a status-only message")
 	}
 	if items[2]["adapter"] != "jira-data-center" || items[2]["summary"] == nil {
 		t.Fatalf("expected successful jira data item, got %v", items[2])
+	}
+
+	table := runCLI(t, "totals", "--from", "2026-04-02", "--to", "2026-04-02")
+	lines := strings.Split(strings.TrimSpace(table.stdout), "\n")
+	if table.code != 4 || len(lines) != 4 {
+		t.Fatalf("expected auth exit 4 and three instance rows, got exit %d and %d lines", table.code, len(lines))
+	}
+	if !strings.HasSuffix(lines[2], "auth_error  "+authMessage) ||
+		!strings.HasPrefix(lines[1], "clockify") || !strings.HasPrefix(lines[3], "jira-data-center") {
+		t.Fatal("expected successful instance rows alongside a concise Jira Cloud error")
 	}
 }
 

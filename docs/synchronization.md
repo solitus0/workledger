@@ -29,9 +29,12 @@ A no-plan result completes this step only when every intended target was checked
 ## Compare totals
 
 ```sh
+workledger totals --last-month
 workledger totals --instance clockify --today
 workledger totals --adapter jira-cloud --instance main --current-week
 ```
+
+When comparing all configured targets, the output includes failed instances alongside successful totals. In table and JSON output, failed Jira Cloud requests show the HTTP status and a short diagnostic when available. For authentication failures, see [Troubleshooting](troubleshooting.md).
 
 Totals are comparison data, not proof that every entry matches or that a plan has been applied. Use reconcile and review to inspect changes at worklog scope.
 

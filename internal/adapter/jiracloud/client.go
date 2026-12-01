@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/solitus0/workledger/internal/adapter/jiradatacenter"
 	"github.com/solitus0/workledger/internal/reconcile/model"
@@ -32,6 +34,11 @@ type RequestError struct {
 	Body       string
 }
 
+const (
+	maxErrorBodyBytes   = 8 * 1024
+	maxErrorDetailRunes = 200
+)
+
 func (e *RequestError) Error() string {
 	if message := jiraCloudErrorMessage(e.Body); message != "" {
 		return fmt.Sprintf("jira cloud request failed: %s: %s", e.Status, message)
@@ -40,8 +47,9 @@ func (e *RequestError) Error() string {
 }
 
 func jiraCloudErrorMessage(body string) string {
-	body = strings.TrimSpace(body)
-	if body == "" {
+	body = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(body), "\uFEFF"))
+	// Error pages can arrive without an HTML content type.
+	if body == "" || strings.HasPrefix(http.DetectContentType([]byte(body)), "text/html") {
 		return ""
 	}
 
@@ -49,10 +57,21 @@ func jiraCloudErrorMessage(body string) string {
 		ErrorMessages []string `json:"errorMessages"`
 	}
 	if err := json.Unmarshal([]byte(body), &payload); err == nil && len(payload.ErrorMessages) > 0 {
-		return strings.Join(payload.ErrorMessages, "; ")
+		body = strings.Join(payload.ErrorMessages, "; ")
 	}
 
-	return body
+	message := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, body)
+	message = strings.Join(strings.Fields(message), " ")
+	runes := []rune(message)
+	if len(runes) > maxErrorDetailRunes {
+		return strings.TrimSpace(string(runes[:maxErrorDetailRunes-1])) + "…"
+	}
+	return message
 }
 
 type User = jiradatacenter.User
@@ -287,9 +306,17 @@ func (c *Client) request(ctx context.Context, method, route string, query url.Va
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
 		defer resp.Body.Close()
-		return nil, &RequestError{StatusCode: resp.StatusCode, Status: resp.Status, Body: strings.TrimSpace(string(body))}
+		status := strings.TrimSpace(strconv.Itoa(resp.StatusCode) + " " + http.StatusText(resp.StatusCode))
+		failure := &RequestError{StatusCode: resp.StatusCode, Status: status}
+		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if mediaType != "text/html" && mediaType != "application/xhtml+xml" {
+			body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
+			if err == nil && len(body) <= maxErrorBodyBytes {
+				failure.Body = strings.TrimSpace(string(body))
+			}
+		}
+		return nil, failure
 	}
 	return resp, nil
 }

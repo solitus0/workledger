@@ -192,6 +192,85 @@ func TestRequestErrorUsesRawBodyWhenErrorMessagesMissing(t *testing.T) {
 	}
 }
 
+func TestRequestErrorSummarizesResponse(t *testing.T) {
+	cases := []struct {
+		name        string
+		contentType string
+		status      string
+		body        string
+		detail      string
+	}{
+		{
+			name:        "oversized upstream reason phrase",
+			contentType: "text/html",
+			status:      "401 " + strings.Repeat("upstream failure ", 4096),
+		},
+		{
+			name:        "HTML content type",
+			contentType: "text/html; charset=utf-8",
+			body:        "Login required",
+		},
+		{
+			name:        "HTML with a plain text content type",
+			contentType: "text/plain",
+			body:        " \n\uFEFF\n<!DOCTYPE html><html><body>Login required</body></html>",
+		},
+		{
+			name:        "plain text with an angle-bracketed name",
+			contentType: "text/plain",
+			body:        "<anonymous> lacks Browse Projects permission",
+			detail:      "<anonymous> lacks Browse Projects permission",
+		},
+		{
+			name:        "oversized text response",
+			contentType: "text/plain",
+			body:        strings.Repeat("upstream failure\n", 4096),
+		},
+		{
+			name:        "multiline Jira messages",
+			contentType: "application/json",
+			body:        `{"errorMessages":["Unknown\tuser\nname","Check credentials\u0007"]}`,
+			detail:      "Unknown user name; Check credentials",
+		},
+		{
+			name:        "long Unicode Jira message",
+			contentType: "application/json",
+			body:        `{"errorMessages":["` + strings.Repeat("é", 256) + `"]}`,
+			detail:      strings.Repeat("é", 199) + "…",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status := tc.status
+			if status == "" {
+				status = "401 Unauthorized"
+			}
+			client := NewClient("https://example.atlassian.net", "user@example.com", "secret")
+			client.httpClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusUnauthorized,
+					Status:     status,
+					Header:     http.Header{"Content-Type": {tc.contentType}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				}, nil
+			})}
+
+			_, err := client.CurrentUser(context.Background())
+			var requestErr *RequestError
+			if !errors.As(err, &requestErr) || requestErr.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("expected a typed unauthorized error, got %T", err)
+			}
+			want := "jira cloud request failed: 401 Unauthorized"
+			if tc.detail != "" {
+				want += ": " + tc.detail
+			}
+			if got := err.Error(); got != want {
+				t.Fatalf("expected %q, got an error of %d bytes", want, len(got))
+			}
+		})
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
