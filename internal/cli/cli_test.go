@@ -27,6 +27,35 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "workledger-cli-test-")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(home)
+
+	// Let each test's HOME select its fixture, independent of the runner's configuration.
+	for _, name := range []string{
+		"XDG_CONFIG_HOME", "XDG_STATE_HOME", "WORKLEDGER_CONFIG",
+		"WORKLEDGER_OUTPUT", "WORKLEDGER_TIMEZONE", "WORKLEDGER_SQLITE_PATH",
+	} {
+		if err := os.Unsetenv(name); err != nil {
+			panic(err)
+		}
+	}
+	for name, value := range map[string]string{
+		"HOME":                      home,
+		"WORKLEDGER_SYSTEM_CONFIG":  filepath.Join(home, "system.yaml"),
+		"WORKLEDGER_PROJECT_CONFIG": filepath.Join(home, "project.yaml"),
+	} {
+		if err := os.Setenv(name, value); err != nil {
+			panic(err)
+		}
+	}
+
+	m.Run()
+}
+
 func TestVersionJSONWithoutConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
@@ -289,6 +318,8 @@ func TestTUICommandHelpAndValidation(t *testing.T) {
 }
 
 func TestTUICommandMapsUnexpectedFailureToExit1(t *testing.T) {
+	t.Setenv("CI", "false")
+
 	originalReader := isTTYReader
 	originalWriter := isTTYWriter
 	originalRun := runTUI
@@ -310,6 +341,8 @@ func TestTUICommandMapsUnexpectedFailureToExit1(t *testing.T) {
 }
 
 func TestTUICommandMapsCancellationToExit130(t *testing.T) {
+	t.Setenv("CI", "false")
+
 	originalReader := isTTYReader
 	originalWriter := isTTYWriter
 	originalRun := runTUI
