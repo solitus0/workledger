@@ -6051,6 +6051,42 @@ func TestPlanListSupportsDateWindowSelectors(t *testing.T) {
 	}
 }
 
+func TestPlanListIncludesBothSpansOfCaseyRollbackDate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeConfigWithUTC(t)
+	if result := runCLI(t, "init", "--json"); result.code != 0 {
+		t.Fatalf("init: %+v", result)
+	}
+	t.Setenv("WORKLEDGER_TIMEZONE", "Antarctica/Casey")
+	for _, plan := range []struct{ id, createdAt string }{
+		{"first-plan", "2010-03-04T12:30:00Z"},
+		{"other-date-plan", "2010-03-04T13:30:00Z"},
+		{"resumed-plan", "2010-03-04T15:30:00Z"},
+	} {
+		seedSavedPlan(t, savedPlanSeed{
+			planID: plan.id, fingerprint: "test", itemID: plan.id + "-item", direction: "pull",
+			adapter: "clockify", target: "AAPP-1", action: "merge", payloadJSON: "[]", createdAt: plan.createdAt,
+		})
+	}
+	const date = "2010-03-04"
+	result := runCLI(t, "plan", "list", "--from", date, "--to", date, "--json")
+	if result.code != 0 {
+		t.Fatalf("plan list: %+v", result)
+	}
+	items := decodeJSONMap(t, []byte(result.stdout))["plans"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["plan_id"] != "resumed-plan" ||
+		items[1].(map[string]any)["plan_id"] != "first-plan" {
+		t.Fatalf("plan list should return both spans newest-first and skip the other date: %v", items)
+	}
+	for _, command := range [][]string{{"plan", "reconcile", "--pull"}, {"totals"}} {
+		result := runCLI(t, append(command, "--from", date, "--to", date, "--json")...)
+		if result.code != 2 || !strings.Contains(result.stderr, "clock rollback") ||
+			!strings.Contains(result.stderr, "--from 2010-03-04 --to 2010-03-05") {
+			t.Fatalf("%v must reject a split window with recovery dates: %+v", command, result)
+		}
+	}
+}
+
 func TestTotalsAcceptsMonthShortcutFlags(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	writeConfigWithUTC(t)

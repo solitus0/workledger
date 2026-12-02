@@ -1623,7 +1623,7 @@ func (s *Service) LoadPlan(id string) (Plan, error) {
 }
 
 func (s *Service) ListPlans() ([]ListEntry, error) {
-	return s.listPlansByIDPrefix("", 0, nil)
+	return s.queryPlans("", 0, nil)
 }
 
 // ListRecentPlans returns the newest saved plans with a caller-supplied bound.
@@ -1631,20 +1631,13 @@ func (s *Service) ListRecentPlans(limit int) ([]ListEntry, error) {
 	if limit <= 0 {
 		return []ListEntry{}, nil
 	}
-	return s.listPlansByIDPrefix("", limit, nil)
+	return s.queryPlans("", limit, nil)
 }
 
-// ListRecentPlansInCreatedRange returns the newest saved plans created in the
-// half-open UTC interval [fromInclusiveUTC, toExclusiveUTC).
-func (s *Service) ListRecentPlansInCreatedRange(limit int, fromInclusiveUTC, toExclusiveUTC time.Time) ([]ListEntry, error) {
-	if limit <= 0 {
-		return []ListEntry{}, nil
-	}
-	if !fromInclusiveUTC.Before(toExclusiveUTC) {
-		return nil, errors.New("saved plan creation range end must be after start")
-	}
-	createdRange := planCreatedRange{fromInclusiveUTC: fromInclusiveUTC.UTC(), toExclusiveUTC: toExclusiveUTC.UTC()}
-	return s.listPlansByIDPrefix("", limit, &createdRange)
+// ListPlansInCreatedWindow returns saved plans in the selected date spans.
+// The limit applies across all spans. A zero limit returns all matches.
+func (s *Service) ListPlansInCreatedWindow(window worklogs.DateWindow, limit int) ([]ListEntry, error) {
+	return s.queryPlans("", limit, window.QuerySpans())
 }
 
 // ListPlansByIDPrefix returns recent saved plans whose IDs start with prefix.
@@ -1653,15 +1646,10 @@ func (s *Service) ListPlansByIDPrefix(prefix string, limit int) ([]ListEntry, er
 	if limit <= 0 {
 		return []ListEntry{}, nil
 	}
-	return s.listPlansByIDPrefix(strings.TrimSpace(prefix), limit, nil)
+	return s.queryPlans(strings.TrimSpace(prefix), limit, nil)
 }
 
-type planCreatedRange struct {
-	fromInclusiveUTC time.Time
-	toExclusiveUTC   time.Time
-}
-
-func (s *Service) listPlansByIDPrefix(prefix string, limit int, createdRange *planCreatedRange) ([]ListEntry, error) {
+func (s *Service) queryPlans(prefix string, limit int, createdSpans []worklogs.DateQuerySpan) ([]ListEntry, error) {
 	query := `WITH selected_plans AS (
 		SELECT p.*
 		FROM saved_plans p`
@@ -1672,10 +1660,11 @@ func (s *Service) listPlansByIDPrefix(prefix string, limit int, createdRange *pl
 		conditions = append(conditions, `p.id >= ?`, `p.id < ?`)
 		args = append(args, lower, upper)
 	}
-	if createdRange != nil {
-		conditions = append(conditions, `p.created_at >= ?`, `p.created_at < ?`)
-		args = append(args, sqlitestore.RFC3339UTC(createdRange.fromInclusiveUTC), sqlitestore.RFC3339UTC(createdRange.toExclusiveUTC))
+	if predicate, dateArgs := sqlitestore.TimestampSpanPredicate("p.created_at", createdSpans); predicate != "" {
+		conditions = append(conditions, predicate)
+		args = append(args, dateArgs...)
 	}
+
 	if len(conditions) > 0 {
 		query += ` WHERE ` + strings.Join(conditions, ` AND `)
 	}

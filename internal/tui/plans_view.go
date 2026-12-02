@@ -228,9 +228,9 @@ func (m model) renderPlanForm() string {
 			toLabel = "› To"
 		}
 		dates = fmt.Sprintf("%-11s %s\n%-11s %s", fromLabel, m.planForm.dateInputs[0].View(), toLabel, m.planForm.dateInputs[1].View())
-		if m.planForm.errorText != "" {
-			dates += "\n" + m.fieldError(m.planForm.errorText, m.width-navigationWidth-3)
-		}
+	}
+	if m.planForm.errorText != "" {
+		dates += "\n" + m.fieldError(m.planForm.errorText, m.width-navigationWidth-3)
 	}
 	return fmt.Sprintf(m.paintBold("New reconcile plan", m.colors.Focus)+"\n\nDirection   %s\nWindow      %s\n%s\nTarget      %s%s\n\n%s",
 		directionSelector, windowSelector, dates, target, profile, impact)

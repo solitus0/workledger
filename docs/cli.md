@@ -21,6 +21,12 @@ Use one date selector per command, or the explicit inclusive `--from`/`--to` pai
 
 Dates accept `YYYY-MM-DD`, `today`, `yesterday`, `tomorrow`, `mon` through `sun`, and signed day offsets such as `+2d` or `-3d`.
 
+Date windows skip calendar dates that never occurred in the configured timezone, including at a range endpoint. A window that contains no local dates returns an error.
+
+Lists and date-filtered worklog mutations use the actual local dates even when a historical clock rollback splits them. If a rollback splits a window for `plan reconcile` or `totals`, the command suggests a range that includes the intervening dates.
+
+For split date filters, JSON reports the exact ranges in `filters.effective.date_spans` alongside the outer `from` and `to` limits. Each span has UTC `from_inclusive` and `to_exclusive` bounds. An open endpoint is `null`.
+
 Local start timestamps use those date forms followed by `THH:MM`, for example `2026-11-03T09:00`, `todayT09:00`, or `monT09:00`. Weekdays resolve within the current local week. `--started-utc` uses RFC3339 UTC, such as `2026-11-03T07:00:00Z`.
 
 ## Batch worklogs

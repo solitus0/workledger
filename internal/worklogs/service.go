@@ -131,6 +131,7 @@ type SearchInput struct {
 }
 
 type EffectiveFilters struct {
+	dateWindow  DateWindow
 	Unassigned  bool
 	IssueKey    *string
 	IssuePrefix *string
@@ -140,6 +141,11 @@ type EffectiveFilters struct {
 	Timezone    string
 	Fields      []string
 	Metadata    *MetadataFilter
+}
+
+// DateQuerySpans returns the exact normalized date filters used by the query.
+func (filters EffectiveFilters) DateQuerySpans() []DateQuerySpan {
+	return filters.dateWindow.QuerySpans()
 }
 
 type EffectiveDeleteFilters struct {
@@ -967,7 +973,7 @@ func (s *Service) listActiveWithQueryer(ctx context.Context, filters EffectiveFi
 func walkActive(ctx context.Context, filters EffectiveFilters, queryer sqlQueryer, visit func(LocalWorklog) error) error {
 	query := `SELECT ` + activeWorklogColumns + ` FROM worklogs`
 	args := make([]any, 0)
-	where := buildWhereClause(filters, false, &args)
+	where := buildWhereClause(filters, &args)
 	if filters.Metadata != nil {
 		if where == "" {
 			where = " WHERE metadata_json IS NOT NULL"
@@ -1001,7 +1007,7 @@ func walkActive(ctx context.Context, filters EffectiveFilters, queryer sqlQuerye
 func (s *Service) listActiveForDeleteWithQueryer(ctx context.Context, filters EffectiveDeleteFilters, queryer sqlQueryer) ([]LocalWorklog, error) {
 	query := `SELECT ` + activeWorklogColumns + ` FROM worklogs`
 	args := make([]any, 0)
-	where := buildWhereClause(filters.EffectiveFilters, false, &args)
+	where := buildWhereClause(filters.EffectiveFilters, &args)
 	conditions := make([]string, 0, 2)
 	if filters.CreatedFrom != nil {
 		conditions = append(conditions, "created_at >= ?")
@@ -1038,15 +1044,37 @@ func (s *Service) listActiveForDeleteWithQueryer(ctx context.Context, filters Ef
 }
 
 func (s *Service) listActiveOverlappingWithQueryer(ctx context.Context, windowStart, windowEnd time.Time, queryer sqlQueryer) ([]LocalWorklog, error) {
-	rows, err := queryer.QueryContext(ctx, `
-		SELECT `+activeWorklogColumns+`
-		FROM worklogs
-		WHERE started_at_utc < ?
-		  AND unixepoch(started_at_utc) + duration_seconds > unixepoch(?)
-		ORDER BY started_at_utc ASC, id ASC`,
-		sqlitestore.RFC3339UTC(windowEnd.UTC()),
-		sqlitestore.RFC3339UTC(windowStart.UTC()),
-	)
+	return listActiveOverlappingSpans(ctx, []DateSpan{{Start: windowStart, End: windowEnd}}, queryer)
+}
+
+func listActiveOverlappingSpans(ctx context.Context, spans []DateSpan, queryer sqlQueryer) ([]LocalWorklog, error) {
+	if len(spans) == 0 {
+		return []LocalWorklog{}, nil
+	}
+	conditions := make([]string, 0, len(spans))
+	args := make([]any, 0, 2*len(spans))
+	for _, span := range spans {
+		condition := "unixepoch(started_at_utc) + duration_seconds > ?"
+		beforeEnd, endArgs := sqlitestore.TimestampSpanPredicate("started_at_utc", []sqlitestore.TimestampSpan{{ToExclusive: &span.End}})
+		if beforeEnd != "" {
+			condition = beforeEnd + " AND " + condition
+			args = append(args, endArgs...)
+		}
+		conditions = append(conditions, "("+condition+")")
+		args = append(args, span.Start.Unix())
+	}
+	query := "SELECT " + activeWorklogColumns + " FROM worklogs WHERE "
+	where := strings.Join(conditions, " OR ")
+	if len(spans) > 1 {
+		// Order the matches after filtering. Otherwise SQLite can choose a
+		// full walk of the start index to produce the requested order.
+		query = "WITH matching_worklogs AS MATERIALIZED (" + query +
+			"unixepoch(started_at_utc) + duration_seconds > ? AND (" + where + ")) SELECT * FROM matching_worklogs"
+		args = append([]any{spans[0].Start.Unix()}, args...)
+	} else {
+		query += where
+	}
+	rows, err := queryer.QueryContext(ctx, query+" ORDER BY started_at_utc ASC, id ASC", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1065,7 +1093,7 @@ func (s *Service) listActiveOverlappingWithQueryer(ctx context.Context, windowSt
 
 func (s *Service) searchActive(ctx context.Context, filters EffectiveFilters, query string) ([]LocalWorklog, error) {
 	args := make([]any, 0)
-	where := buildWhereClause(filters, false, &args)
+	where := buildWhereClause(filters, &args)
 	if where == "" {
 		where = " WHERE "
 	} else {
@@ -1100,7 +1128,7 @@ func normalizeListFiltersAt(cfg config.EffectiveConfig, filters ListFilters, all
 	if filters.Unassigned && (filters.Issue != "" || filters.IssuePrefix != "" || filters.Epic != nil) {
 		return EffectiveFilters{}, ValidationError{Issues: []ValidationIssue{{Field: "unassigned", Message: "cannot be combined with issue, issue-prefix, or epic"}}}
 	}
-	from, to, err := ResolveDateWindowSelectionAt(cfg, DateWindowSelection{
+	window, err := ResolveLocalDateWindowAt(cfg, DateWindowSelection{
 		Today:         filters.Today,
 		Yesterday:     filters.Yesterday,
 		Tomorrow:      filters.Tomorrow,
@@ -1123,7 +1151,6 @@ func normalizeListFiltersAt(cfg config.EffectiveConfig, filters ListFilters, all
 	if err != nil {
 		return EffectiveFilters{}, ValidationError{Issues: []ValidationIssue{{Field: "date", Message: err.Error()}}}
 	}
-
 	fields, err := normalizeFields(filters.Fields, allowDeleted)
 	if err != nil {
 		return EffectiveFilters{}, err
@@ -1163,8 +1190,8 @@ func normalizeListFiltersAt(cfg config.EffectiveConfig, filters ListFilters, all
 		effective.Epic = &epic
 	}
 
-	effective.From = from
-	effective.To = to
+	effective.From, effective.To = window.InclusiveBounds()
+	effective.dateWindow = window
 
 	return effective, nil
 }
@@ -1281,49 +1308,40 @@ func parseLocalTimestampAt(value string, location *time.Location, now func() tim
 	}
 }
 
-func matchingLocalCandidates(year int, month time.Month, day, hour, minute int, location *time.Location) []time.Time {
-	guess := time.Date(year, month, day, hour, minute, 0, 0, location)
-	start := guess.UTC().Add(-4 * time.Hour)
-	end := guess.UTC().Add(4 * time.Hour)
-
-	candidates := make([]time.Time, 0, 2)
-	for cursor := start; !cursor.After(end); cursor = cursor.Add(time.Minute) {
-		local := cursor.In(location)
-		if local.Year() == year && local.Month() == month && local.Day() == day && local.Hour() == hour && local.Minute() == minute {
-			candidates = append(candidates, cursor)
-		}
+func parseDateSelectorAt(value string, location *time.Location, now func() time.Time) (time.Time, error) {
+	date, err := parseCivilDateSelectorAt(value, location, now)
+	if err != nil {
+		return time.Time{}, err
 	}
-
-	return candidates
+	if local, ok := LocalDayStart(date, location); ok {
+		return local, nil
+	}
+	return time.Time{}, fmt.Errorf("local date %s does not exist in %s", date.Format(time.DateOnly), location)
 }
 
-func parseDateSelectorAt(value string, location *time.Location, now func() time.Time) (time.Time, error) {
+func parseCivilDateSelectorAt(value string, location *time.Location, now func() time.Time) (time.Time, error) {
 	switch value {
 	case "today":
-		return now().In(location), nil
+		return CivilDate(now().In(location)), nil
 	case "yesterday":
-		return now().In(location).AddDate(0, 0, -1), nil
+		return CivilDate(now().In(location)).AddDate(0, 0, -1), nil
 	case "tomorrow":
-		return now().In(location).AddDate(0, 0, 1), nil
+		return CivilDate(now().In(location)).AddDate(0, 0, 1), nil
 	}
 	if weekday, ok := semanticWeekday(value); ok {
-		start, _ := weekdayBounds(now().In(location), weekday, location)
-		return start, nil
+		return CivilWeekStart(now().In(location)).AddDate(0, 0, weekdayOffsetFromMonday(weekday)), nil
 	}
-
 	if strings.HasSuffix(value, "d") && (strings.HasPrefix(value, "+") || strings.HasPrefix(value, "-")) {
 		offset, err := strconv.Atoi(strings.TrimSuffix(value, "d"))
 		if err != nil {
 			return time.Time{}, errors.New(dateSelectorFormatMessage)
 		}
-		return now().In(location).AddDate(0, 0, offset), nil
+		return CivilDate(now().In(location)).AddDate(0, 0, offset), nil
 	}
-
-	parsed, err := time.ParseInLocation("2006-01-02", value, location)
+	parsed, err := time.Parse(time.DateOnly, value)
 	if err != nil {
 		return time.Time{}, errors.New(dateSelectorFormatMessage)
 	}
-
 	return parsed, nil
 }
 
@@ -1354,34 +1372,11 @@ func dayBounds(date time.Time, location *time.Location) (time.Time, time.Time) {
 	return start, end
 }
 
-func weekdayBounds(date time.Time, weekday time.Weekday, location *time.Location) (time.Time, time.Time) {
-	weekStart, _ := weekBounds(date, location)
-	target := weekStart.AddDate(0, 0, weekdayOffsetFromMonday(weekday))
-	return dayBounds(target, location)
-}
-
 func weekdayOffsetFromMonday(weekday time.Weekday) int {
 	if weekday == time.Sunday {
 		return 6
 	}
 	return int(weekday) - 1
-}
-
-func weekBounds(date time.Time, location *time.Location) (time.Time, time.Time) {
-	local := date.In(location)
-	daysSinceMonday := (int(local.Weekday()) + 6) % 7
-	weekStartDate := local.AddDate(0, 0, -daysSinceMonday)
-	start, _ := dayBounds(weekStartDate, location)
-	_, end := dayBounds(weekStartDate.AddDate(0, 0, 6), location)
-	return start, end
-}
-
-func monthBounds(date time.Time, location *time.Location) (time.Time, time.Time) {
-	local := date.In(location)
-	start := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, location)
-	nextMonth := start.AddDate(0, 1, 0)
-	end := nextMonth.Add(-time.Second)
-	return start, end
 }
 
 func parseDuration(value string, minimumSeconds int) (int, error) {
@@ -1596,7 +1591,7 @@ func scanWorklog(scanner interface{ Scan(dest ...any) error }) (LocalWorklog, er
 	return worklog, nil
 }
 
-func buildWhereClause(filters EffectiveFilters, deleted bool, args *[]any) string {
+func buildWhereClause(filters EffectiveFilters, args *[]any) string {
 	whereParts := make([]string, 0)
 	if filters.Unassigned {
 		whereParts = append(whereParts, "issue_key = ''")
@@ -1615,17 +1610,9 @@ func buildWhereClause(filters EffectiveFilters, deleted bool, args *[]any) strin
 		*args = append(*args, *filters.Epic)
 	}
 
-	column := "started_at_utc"
-	if deleted {
-		column = "started_at_utc"
-	}
-	if filters.From != nil {
-		whereParts = append(whereParts, column+" >= ?")
-		*args = append(*args, sqlitestore.RFC3339UTC(filters.From.UTC()))
-	}
-	if filters.To != nil {
-		whereParts = append(whereParts, column+" <= ?")
-		*args = append(*args, sqlitestore.RFC3339UTC(filters.To.UTC()))
+	if predicate, dateArgs := sqlitestore.TimestampSpanPredicate("started_at_utc", filters.DateQuerySpans()); predicate != "" {
+		whereParts = append(whereParts, predicate)
+		*args = append(*args, dateArgs...)
 	}
 
 	if len(whereParts) == 0 {

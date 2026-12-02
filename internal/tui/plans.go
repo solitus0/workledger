@@ -14,6 +14,7 @@ import (
 	"github.com/solitus0/workledger/internal/config"
 	"github.com/solitus0/workledger/internal/progress"
 	"github.com/solitus0/workledger/internal/reconcile"
+	"github.com/solitus0/workledger/internal/worklogs"
 )
 
 const planListLimit = 100
@@ -44,6 +45,8 @@ type planOperationState struct {
 	cancel   context.CancelFunc
 	progress progress.Event
 }
+
+type planDateRange struct{ first, last time.Time }
 
 type planListResultMsg struct {
 	generation int
@@ -100,24 +103,21 @@ func (m model) planListCmd(generation int) tea.Cmd {
 		return nil
 	}
 	service := m.workspace.plans
-	from, to := m.planCreatedRange()
+	first := worklogs.CivilDate(m.selectedDate)
+	last := first
+	if m.planListView == planWeekListView {
+		first = worklogs.CivilWeekStart(first)
+		last = first.AddDate(0, 0, 6)
+	}
+	location := m.workspace.cfg.Location
 	return func() tea.Msg {
-		items, err := service.ListRecentPlansInCreatedRange(planListLimit, from, to)
+		window, err := worklogs.LocalDateWindow(first, last, location)
+		if err != nil {
+			return planListResultMsg{generation: generation, err: err}
+		}
+		items, err := service.ListPlansInCreatedWindow(window, planListLimit)
 		return planListResultMsg{generation: generation, items: items, err: err}
 	}
-}
-
-func (m model) planCreatedRange() (time.Time, time.Time) {
-	location := time.UTC
-	if m.workspace != nil && m.workspace.cfg.Location != nil {
-		location = m.workspace.cfg.Location
-	}
-	selectedDay := beginningOfDay(m.selectedDate, location)
-	if m.planListView == planDayListView {
-		return selectedDay.UTC(), selectedDay.AddDate(0, 0, 1).UTC()
-	}
-	weekStart, _ := weekBounds(selectedDay)
-	return weekStart.UTC(), weekStart.AddDate(0, 0, 7).UTC()
 }
 
 func (m *model) startSelectedPlanLoad() tea.Cmd {
@@ -189,12 +189,15 @@ func (m model) updatePlanForm(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resetPlanProfiles()
 	case "d":
 		m.planForm.window = planDayWindow
+		m.planForm.errorText = ""
 		m.blurPlanDateInputs()
 	case "w":
 		m.planForm.window = planWeekWindow
+		m.planForm.errorText = ""
 		m.blurPlanDateInputs()
 	case "c":
 		m.planForm.window = planCustomWindow
+		m.planForm.errorText = ""
 		m.focusPlanDateInput()
 	case "tab", "shift+tab", "up", "down":
 		if m.planForm.window == planCustomWindow {
@@ -224,13 +227,16 @@ func (m model) updatePlanForm(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if _, _, err := m.planFormWindow(); err != nil {
 			m.planForm.errorText = err.Error()
-			m.planForm.dateFocus = 0
-			if _, err := time.ParseInLocation("2006-01-02", m.planForm.dateInputs[0].Value(), m.workspace.cfg.Location); err == nil {
-				m.planForm.dateFocus = 1
+			if m.planForm.window == planCustomWindow {
+				m.planForm.dateFocus = 0
+				if _, err := time.Parse(time.DateOnly, strings.TrimSpace(m.planForm.dateInputs[0].Value())); err == nil {
+					m.planForm.dateFocus = 1
+				}
+				m.focusPlanDateInput()
 			}
-			m.focusPlanDateInput()
 			return m, nil
 		}
+		m.planForm.errorText = ""
 		m.overlay = reconcilePlanOverlay
 	default:
 		if m.planForm.window == planCustomWindow {
@@ -470,35 +476,52 @@ func (m model) planReconcileRequest() reconcile.ReconcileRequest {
 	return request
 }
 
-func (m model) planFormWindow() (time.Time, time.Time, error) {
+func (m model) planFormDates() (planDateRange, error) {
+	first := worklogs.CivilDate(m.selectedDate)
+	last := first
 	if m.planForm != nil && m.planForm.window == planWeekWindow {
-		from, finalDay := weekBounds(m.selectedDate)
-		return from, finalDay.AddDate(0, 0, 1).Add(-time.Nanosecond), nil
+		first, last = weekBounds(first)
 	}
 	if m.planForm != nil && m.planForm.window == planCustomWindow {
-		from, fromErr := time.ParseInLocation("2006-01-02", strings.TrimSpace(m.planForm.dateInputs[0].Value()), m.workspace.cfg.Location)
-		to, toErr := time.ParseInLocation("2006-01-02", strings.TrimSpace(m.planForm.dateInputs[1].Value()), m.workspace.cfg.Location)
+		from, fromErr := time.Parse(time.DateOnly, strings.TrimSpace(m.planForm.dateInputs[0].Value()))
+		to, toErr := time.Parse(time.DateOnly, strings.TrimSpace(m.planForm.dateInputs[1].Value()))
 		if fromErr != nil || toErr != nil {
-			return time.Time{}, time.Time{}, errors.New("custom plan dates must use YYYY-MM-DD")
+			return planDateRange{}, errors.New("custom plan dates must use YYYY-MM-DD")
 		}
 		if to.Before(from) {
 			from, to = to, from
 		}
-		return from, to.AddDate(0, 0, 1).Add(-time.Nanosecond), nil
+		first, last = from, to
 	}
-	from := beginningOfDay(m.selectedDate, m.workspace.cfg.Location)
-	return from, from.AddDate(0, 0, 1).Add(-time.Nanosecond), nil
+	return planDateRange{first, last}, nil
+}
+
+func (m model) planFormWindow() (time.Time, time.Time, error) {
+	dates, err := m.planFormDates()
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	span, err := worklogs.ContinuousLocalDateSpan(dates.first, dates.last, m.workspace.cfg.Location)
+	var split worklogs.SplitLocalDateWindowError
+	if errors.As(err, &split) {
+		return time.Time{}, time.Time{}, fmt.Errorf("a clock rollback splits the plan window. Try Custom from %s to %s",
+			split.First.Format(time.DateOnly), split.Last.Format(time.DateOnly))
+	}
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	return span.Start, span.End.Add(-time.Nanosecond), nil
 }
 
 func (m model) planFormWindowLabel() string {
-	from, to, err := m.planFormWindow()
+	dates, err := m.planFormDates()
 	if err != nil {
 		return "invalid custom range"
 	}
-	if m.planForm != nil && m.planForm.window == planWeekWindow {
-		return from.Format("2006-01-02") + "–" + to.Format("2006-01-02")
+	if dates.first != dates.last {
+		return dates.first.Format(time.DateOnly) + "–" + dates.last.Format(time.DateOnly)
 	}
-	return from.Format("2006-01-02")
+	return dates.first.Format(time.DateOnly)
 }
 
 func (m model) planFormTargetLabel() string {

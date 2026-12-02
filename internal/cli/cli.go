@@ -2337,23 +2337,7 @@ func (a *app) newPlanShowCommand() *cobra.Command {
 }
 
 func (a *app) newPlanListCommand() *cobra.Command {
-	var today bool
-	var yesterday bool
-	var tomorrow bool
-	var monday bool
-	var tuesday bool
-	var wednesday bool
-	var thursday bool
-	var friday bool
-	var saturday bool
-	var sunday bool
-	var currentWeek bool
-	var lastWeek bool
-	var currentMonth bool
-	var lastMonth bool
-	var from string
-	var to string
-	var weekOffset int
+	var selection worklogs.DateWindowSelection
 
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -2367,17 +2351,20 @@ func (a *app) newPlanListCommand() *cobra.Command {
 			}
 			defer cleanup()
 
-			items, err := reconcile.NewService(store).ListPlans()
-			if err != nil {
-				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
-			}
-			weekOffsetSet := cmd.Flags().Changed("week-offset")
-			if hasPlanWindowSelection(today, yesterday, tomorrow, monday, tuesday, wednesday, thursday, friday, saturday, sunday, currentWeek, lastWeek, currentMonth, lastMonth, from, to) {
-				windowFrom, windowTo, err := parsePlanWindow(effective, today, yesterday, tomorrow, monday, tuesday, wednesday, thursday, friday, saturday, sunday, currentWeek, lastWeek, currentMonth, lastMonth, from, to, weekOffset, weekOffsetSet)
+			var window worklogs.DateWindow
+			selection.WeekOffsetSet = cmd.Flags().Changed("week-offset")
+			if worklogs.HasDateWindowSelection(selection) {
+				window, err = worklogs.ResolveLocalDateWindowAt(effective, selection, time.Now)
 				if err != nil {
 					return a.fail(mode, 2, "validation_error", err.Error(), nil)
 				}
-				items = filterPlanListEntriesByCreatedAt(items, windowFrom, windowTo)
+				if from, to := window.InclusiveBounds(); from == nil || to == nil {
+					return a.fail(mode, 2, "validation_error", completePlanWindowMessage, nil)
+				}
+			}
+			items, err := reconcile.NewService(store).ListPlansInCreatedWindow(window, 0)
+			if err != nil {
+				return a.fail(mode, 1, "unexpected_error", err.Error(), nil)
 			}
 			if mode == "json" {
 				return a.writeJSON(map[string]any{"plans": planListJSON(items)})
@@ -2405,23 +2392,23 @@ func (a *app) newPlanListCommand() *cobra.Command {
 	}
 
 	addDateWindowFlags(cmd, dateWindowFlagValues{
-		Today:        &today,
-		Yesterday:    &yesterday,
-		Tomorrow:     &tomorrow,
-		Monday:       &monday,
-		Tuesday:      &tuesday,
-		Wednesday:    &wednesday,
-		Thursday:     &thursday,
-		Friday:       &friday,
-		Saturday:     &saturday,
-		Sunday:       &sunday,
-		CurrentWeek:  &currentWeek,
-		LastWeek:     &lastWeek,
-		CurrentMonth: &currentMonth,
-		LastMonth:    &lastMonth,
-		From:         &from,
-		To:           &to,
-		WeekOffset:   &weekOffset,
+		Today:        &selection.Today,
+		Yesterday:    &selection.Yesterday,
+		Tomorrow:     &selection.Tomorrow,
+		Monday:       &selection.Monday,
+		Tuesday:      &selection.Tuesday,
+		Wednesday:    &selection.Wednesday,
+		Thursday:     &selection.Thursday,
+		Friday:       &selection.Friday,
+		Saturday:     &selection.Saturday,
+		Sunday:       &selection.Sunday,
+		CurrentWeek:  &selection.CurrentWeek,
+		LastWeek:     &selection.LastWeek,
+		CurrentMonth: &selection.CurrentMonth,
+		LastMonth:    &selection.LastMonth,
+		From:         &selection.From,
+		To:           &selection.To,
+		WeekOffset:   &selection.WeekOffset,
 	}, useDateWindowHelp)
 	return cmd
 }
@@ -2584,6 +2571,8 @@ func hasPlanWindowSelection(today, yesterday, tomorrow, monday, tuesday, wednesd
 	return today || yesterday || tomorrow || monday || tuesday || wednesday || thursday || friday || saturday || sunday || currentWeek || lastWeek || currentMonth || lastMonth || from != "" || to != ""
 }
 
+const completePlanWindowMessage = "either --from and --to or exactly one of --today/--yesterday/--tomorrow/--mon/--tue/--wed/--thu/--fri/--sat/--sun/--current-week/--last-week/--current-month/--last-month is required"
+
 func parsePlanWindowAt(cfg config.EffectiveConfig, today, yesterday, tomorrow, monday, tuesday, wednesday, thursday, friday, saturday, sunday, currentWeek, lastWeek, currentMonth, lastMonth bool, from, to string, weekOffset int, weekOffsetSet bool, now func() time.Time) (time.Time, time.Time, error) {
 	windowStart, windowEnd, err := worklogs.ResolveDateWindowSelectionAt(cfg, worklogs.DateWindowSelection{
 		Today:         today,
@@ -2606,23 +2595,17 @@ func parsePlanWindowAt(cfg config.EffectiveConfig, today, yesterday, tomorrow, m
 		WeekOffsetSet: weekOffsetSet,
 	}, now)
 	if err != nil {
+		var split worklogs.SplitLocalDateWindowError
+		if errors.As(err, &split) {
+			return time.Time{}, time.Time{}, fmt.Errorf("a clock rollback splits the date window. Try --from %s --to %s",
+				split.First.Format(time.DateOnly), split.Last.Format(time.DateOnly))
+		}
 		return time.Time{}, time.Time{}, err
 	}
 	if windowStart == nil || windowEnd == nil {
-		return time.Time{}, time.Time{}, errors.New("either --from and --to or exactly one of --today/--yesterday/--tomorrow/--mon/--tue/--wed/--thu/--fri/--sat/--sun/--current-week/--last-week/--current-month/--last-month is required")
+		return time.Time{}, time.Time{}, errors.New(completePlanWindowMessage)
 	}
 	return windowStart.UTC(), windowEnd.UTC(), nil
-}
-
-func filterPlanListEntriesByCreatedAt(items []reconcile.ListEntry, windowFrom, windowTo time.Time) []reconcile.ListEntry {
-	filtered := make([]reconcile.ListEntry, 0, len(items))
-	for _, item := range items {
-		if item.CreatedAt.Before(windowFrom) || item.CreatedAt.After(windowTo) {
-			continue
-		}
-		filtered = append(filtered, item)
-	}
-	return filtered
 }
 
 func filterPlanItemsByStatus(items []reconcile.PlanItem, status string) []reconcile.PlanItem {
@@ -3389,12 +3372,8 @@ func (a *app) renderListJSON(cfg config.EffectiveConfig, raw worklogs.ListFilter
 	if effective.Epic != nil {
 		payload["filters"].(map[string]any)["effective"].(map[string]any)["epic"] = *effective.Epic
 	}
-	if effective.From != nil {
-		payload["filters"].(map[string]any)["effective"].(map[string]any)["from"] = effective.From.In(cfg.Location).Format(time.RFC3339)
-	}
-	if effective.To != nil {
-		payload["filters"].(map[string]any)["effective"].(map[string]any)["to"] = effective.To.In(cfg.Location).Format(time.RFC3339)
-	}
+	addDateFiltersJSON(payload["filters"].(map[string]any)["effective"].(map[string]any), cfg.Location,
+		effective.From, effective.To, effective.DateQuerySpans())
 
 	items := make([]map[string]any, 0, len(active))
 	for _, item := range active {
@@ -3452,12 +3431,8 @@ func (a *app) renderSearchJSON(cfg config.EffectiveConfig, rawQuery string, raw 
 	if effective.IssuePrefix != nil {
 		payload["filters"].(map[string]any)["effective"].(map[string]any)["issue_prefix"] = *effective.IssuePrefix
 	}
-	if effective.From != nil {
-		payload["filters"].(map[string]any)["effective"].(map[string]any)["from"] = effective.From.In(cfg.Location).Format(time.RFC3339)
-	}
-	if effective.To != nil {
-		payload["filters"].(map[string]any)["effective"].(map[string]any)["to"] = effective.To.In(cfg.Location).Format(time.RFC3339)
-	}
+	addDateFiltersJSON(payload["filters"].(map[string]any)["effective"].(map[string]any), cfg.Location,
+		effective.From, effective.To, effective.DateQuerySpans())
 
 	items := make([]map[string]any, 0, len(active))
 	for _, item := range active {
@@ -3663,14 +3638,26 @@ func selectorFiltersJSON(raw worklogs.ListFilters, effective worklogs.EffectiveF
 	if effective.IssuePrefix != nil {
 		filters["effective"].(map[string]any)["issue_prefix"] = *effective.IssuePrefix
 	}
-	if effective.From != nil {
-		filters["effective"].(map[string]any)["from"] = effective.From.In(location).Format(time.RFC3339)
-	}
-	if effective.To != nil {
-		filters["effective"].(map[string]any)["to"] = effective.To.In(location).Format(time.RFC3339)
-	}
+	addDateFiltersJSON(filters["effective"].(map[string]any), location,
+		effective.From, effective.To, effective.DateQuerySpans())
 	filters["effective"].(map[string]any)["timezone"] = effective.Timezone
 	return filters
+}
+
+func addDateFiltersJSON(effective map[string]any, location *time.Location, from, to *time.Time, spans []worklogs.DateQuerySpan) {
+	if from != nil {
+		effective["from"] = from.In(location).Format(time.RFC3339)
+	}
+	if to != nil {
+		effective["to"] = to.In(location).Format(time.RFC3339)
+	}
+	if len(spans) > 1 {
+		exact := make([]map[string]any, 0, len(spans))
+		for _, span := range spans {
+			exact = append(exact, map[string]any{"from_inclusive": span.FromInclusive, "to_exclusive": span.ToExclusive})
+		}
+		effective["date_spans"] = exact
+	}
 }
 
 func (a *app) renderShiftJSON(raw worklogs.ListFilters, result worklogs.ShiftResult, location *time.Location) error {
@@ -3702,12 +3689,8 @@ func (a *app) renderShiftJSON(raw worklogs.ListFilters, result worklogs.ShiftRes
 	if result.Filters.IssueKey != nil {
 		filters["effective"].(map[string]any)["issue_key"] = *result.Filters.IssueKey
 	}
-	if result.Filters.From != nil {
-		filters["effective"].(map[string]any)["from"] = result.Filters.From.In(location).Format(time.RFC3339)
-	}
-	if result.Filters.To != nil {
-		filters["effective"].(map[string]any)["to"] = result.Filters.To.In(location).Format(time.RFC3339)
-	}
+	addDateFiltersJSON(filters["effective"].(map[string]any), location,
+		result.Filters.From, result.Filters.To, result.Filters.DateQuerySpans())
 
 	payload := map[string]any{
 		"filters":       filters,

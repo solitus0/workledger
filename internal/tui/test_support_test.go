@@ -45,11 +45,12 @@ type planRangeCall struct {
 	to    time.Time
 }
 
-func (f *fakePlans) ListRecentPlansInCreatedRange(limit int, from, to time.Time) ([]reconcile.ListEntry, error) {
-	f.rangeCalls = append(f.rangeCalls, planRangeCall{limit: limit, from: from, to: to})
+func (f *fakePlans) ListPlansInCreatedWindow(window worklogs.DateWindow, limit int) ([]reconcile.ListEntry, error) {
+	spans := window.QuerySpans()
+	f.rangeCalls = append(f.rangeCalls, planRangeCall{limit: limit, from: *spans[0].FromInclusive, to: *spans[len(spans)-1].ToExclusive})
 	items := make([]reconcile.ListEntry, 0, len(f.items))
 	for _, item := range f.items {
-		if !item.CreatedAt.Before(from) && item.CreatedAt.Before(to) {
+		if window.Contains(item.CreatedAt) {
 			items = append(items, item)
 		}
 	}

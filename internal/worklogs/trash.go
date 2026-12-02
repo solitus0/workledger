@@ -586,7 +586,7 @@ func (s *Service) listTrash(filters EffectiveFilters, scope string) ([]TrashReco
 func listTrashWithQueryer(ctx context.Context, queryer sqlQueryer, filters EffectiveFilters, scope string) ([]TrashRecord, error) {
 	query := `SELECT ` + trashSelectColumns + ` FROM trashed_worklogs`
 	args := make([]any, 0)
-	where := buildWhereClause(filters, false, &args)
+	where := buildWhereClause(filters, &args)
 	where = appendTrashScope(where, scope, &args)
 	query += where + ` ORDER BY started_at_utc ASC, id ASC`
 
@@ -610,7 +610,7 @@ func listTrashWithQueryer(ctx context.Context, queryer sqlQueryer, filters Effec
 func listTrashForDeleteWithQueryer(ctx context.Context, queryer sqlQueryer, filters EffectiveTrashDeleteFilters) ([]TrashRecord, error) {
 	query := `SELECT ` + trashSelectColumns + ` FROM trashed_worklogs`
 	args := make([]any, 0)
-	where := buildWhereClause(filters.EffectiveFilters, false, &args)
+	where := buildWhereClause(filters.EffectiveFilters, &args)
 	where = appendTrashScope(where, filters.StorageScope, &args)
 	conditions := make([]string, 0, 2)
 	if filters.TrashedFrom != nil {
@@ -672,7 +672,7 @@ func deleteTrashRecordsTx(ctx context.Context, queryer trashWriteQueryer, items 
 
 func (s *Service) searchTrash(filters EffectiveFilters, scope, query string) ([]TrashRecord, error) {
 	args := make([]any, 0)
-	where := buildWhereClause(filters, false, &args)
+	where := buildWhereClause(filters, &args)
 	where = appendTrashScope(where, scope, &args)
 	if where == "" {
 		where = " WHERE "

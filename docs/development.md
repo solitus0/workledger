@@ -43,7 +43,7 @@ Normal commands use the operator’s configuration and database. Initialize thos
 
 The TUI consumes narrow service interfaces. It does not parse CLI output or query SQLite directly. Keep business behavior reusable between the CLI and TUI.
 
-Use `WithImmediateTransaction` or `ExecDomainWrite` for domain writes so SQLite can attribute local commits without hiding commits from another process.
+Use `WithImmediateTransaction` or `ExecDomainWrite` for domain writes so SQLite can attribute local commits without hiding commits from another process. Exact date filters share half-open timestamp predicates. Worklog occupancy uses interval overlap.
 
 ## Checks
 

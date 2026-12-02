@@ -80,7 +80,7 @@ type activityService interface {
 }
 
 type planService interface {
-	ListRecentPlansInCreatedRange(int, time.Time, time.Time) ([]reconcile.ListEntry, error)
+	ListPlansInCreatedWindow(worklogs.DateWindow, int) ([]reconcile.ListEntry, error)
 	LoadPlan(string) (reconcile.Plan, error)
 	Reconcile(context.Context, config.EffectiveConfig, reconcile.ReconcileRequest, ...reconcile.PlanOptions) (reconcile.ReconcileResult, error)
 	ApplyPlan(context.Context, config.EffectiveConfig, string, ...reconcile.ApplyOptions) (reconcile.ApplyResult, error)

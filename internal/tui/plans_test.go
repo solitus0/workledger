@@ -364,3 +364,33 @@ func TestPlansViewsFitMinimumTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanFormShowsRollbackDatesAndAcceptsSuggestedRange(t *testing.T) {
+	location, err := time.LoadLocation("America/Goose_Bay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, deps := testWorkspace(t)
+	ws.cfg.Location = location
+	deps.now = func() time.Time { return time.Date(1988, 10, 29, 12, 0, 0, 0, location) }
+	m := newModel(t.Context(), deps, ws, nil)
+	m.width, m.height, m.activeTab = 140, 38, plansTab
+	m.openPlanForm()
+	for _, mode := range []planWindowMode{planDayWindow, planCustomWindow} {
+		m.planForm.window = mode
+		next, cmd := m.Update(actionKey("enter"))
+		m = next.(model)
+		form := strings.Join(strings.Fields(stripANSI(m.renderPlanForm())), " ")
+		if cmd != nil || m.overlay != noOverlay || !strings.Contains(form, "clock rollback") ||
+			!strings.Contains(form, "Try Custom from 1988-10-29 to 1988-10-30") ||
+			strings.Contains(form, "invalid custom range") {
+			t.Fatalf("missing rollback guidance in mode %v: %s", mode, form)
+		}
+	}
+	m.planForm.dateInputs[1].SetValue("1988-10-30")
+	next, _ := m.Update(actionKey("enter"))
+	m = next.(model)
+	if m.overlay != reconcilePlanOverlay || m.planFormWindowLabel() != "1988-10-29–1988-10-30" {
+		t.Fatalf("the suggested range did not reach confirmation: %s", m.renderPlanForm())
+	}
+}

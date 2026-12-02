@@ -184,7 +184,7 @@ Placement rule:
 - [ ] NFR-129: `--to` shall expand to the end of the selected day in the effective local timezone.
 - [ ] NFR-130: Explicit range option order shall be ignored.
 - [ ] NFR-131: When both `--from` and `--to` are set, the earlier expanded bound shall be the effective start and the later expanded bound shall be the effective end.
-- [ ] NFR-132: Expanded date windows shall convert to canonical UTC query boundaries before querying storage.
+- [ ] NFR-132: Expanded date windows shall convert to canonical UTC query boundaries before querying storage. Date-filtered lists and mutations shall preserve exact local-date membership, including when a backward clock change splits a date at a bounded or open-ended edge. Commands that require a continuous window shall reject a split window and identify a range that includes the intervening dates.
 - [ ] NFR-133: Local worklog `--started` shall accept `YYYY-MM-DDTHH:MM`, `todayTHH:MM`, `yesterdayTHH:MM`, `tomorrowTHH:MM`, `monTHH:MM`, `tueTHH:MM`, `wedTHH:MM`, `thuTHH:MM`, `friTHH:MM`, `satTHH:MM`, `sunTHH:MM`, and signed day offsets in `+NdTHH:MM` or `-NdTHH:MM` form.
 - [ ] NFR-134: Local worklog `--started` shall resolve local civil time in `local_timezone` when configured.
 - [ ] NFR-135: Local worklog `--started` shall resolve local civil time in the system local timezone when `local_timezone` is absent.
@@ -319,6 +319,7 @@ Placement rule:
 - [ ] NFR-245a: `worklogs list` and `worklogs search` JSON `filters.raw.issue_prefix` shall expose the raw `--issue-prefix` input when provided.
 - [ ] NFR-245b: `worklogs list` and `worklogs search` JSON `filters.effective.issue_prefix` shall expose the normalized effective prefix when provided.
 - [ ] NFR-245c: `worklogs list` JSON shall expose the supplied epic name in `filters.raw.epic` and the trimmed matching name in `filters.effective.epic`; all-date epic reads shall omit effective `from` and `to` bounds. Field selection shall preserve these filters and the full matching `total`.
+- [ ] NFR-245d: When an effective date filter consists of multiple disjoint spans, its JSON shall include `date_spans` alongside any outer `from` and `to` limits. Each span shall expose UTC `from_inclusive` and `to_exclusive` bounds with null for an open endpoint.
 - [ ] NFR-246: `worklogs search` JSON `filters.raw.query` shall preserve the operator-supplied query.
 - [ ] NFR-247: `worklogs search` JSON `filters.effective.query` shall contain the trimmed normalized query used for matching.
 - [ ] NFR-248: `--fields` shall not remove `filters` from `worklogs list` or `worklogs search` JSON output.
