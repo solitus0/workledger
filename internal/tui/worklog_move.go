@@ -54,10 +54,14 @@ func (m model) applyMovePreview(msg movePreviewMsg) (tea.Model, tea.Cmd) {
 	}
 	destination := m.move.destination
 	m.move.preview = msg.preview
+	previousDate := m.selectedDate
 	m.selectedDate = beginningOfDay(msg.preview.Source.StartedAtUTC, m.workspace.cfg.Location)
 	if !destination.Equal(msg.preview.Source.StartedAtUTC) && !slices.ContainsFunc(msg.preview.Positions, func(t time.Time) bool { return t.Equal(destination) }) {
 		m.move.destination = msg.preview.Source.StartedAtUTC
 		m.move.err = "availability changed; choose a new position"
+	}
+	if !sameDay(m.selectedDate, previousDate) {
+		return m, m.refreshCmd(refreshDateData)
 	}
 	return m, nil
 }

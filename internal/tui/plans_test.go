@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/solitus0/workledger/internal/config"
 	"github.com/solitus0/workledger/internal/reconcile"
+	"github.com/solitus0/workledger/internal/worklogs"
 )
 
 func TestPlansTabReviewsSavedPlanAndGuardsApply(t *testing.T) {
@@ -474,6 +475,35 @@ func TestPlansDayNavigationInvalidatesPendingReviewOfOldDate(t *testing.T) {
 	next, _ = next.(model).Update(detail())
 	if m := next.(model); m.plan != nil || !m.planLoading {
 		t.Fatalf("an obsolete review opened after changing dates: %+v", m.plan)
+	}
+}
+
+func TestMoveToAnotherDateInvalidatesPendingPlansDayReview(t *testing.T) {
+	ws, deps := testWorkspace(t)
+	m := newModel(t.Context(), deps, ws, nil)
+	m.activeTab, m.width, m.height = plansTab, minimumWidth, minimumHeight
+	plans := ws.plans.(*fakePlans)
+	plans.items = []reconcile.ListEntry{{ID: "previous", CreatedAt: deps.now()}}
+	plans.plan = reconcile.Plan{ID: "previous"}
+	next, list := m.Update(textKey("d"))
+	next, _ = next.(model).Update(list())
+	next, detail := next.(model).Update(actionKey("enter"))
+	if detail == nil {
+		t.Fatal("review did not start")
+	}
+	m = next.(model)
+	m.activeTab = worklogsTab
+	worklog := testRows()[0]
+	m.openMove(worklog)
+	worklog.StartedAtUTC = worklog.StartedAtUTC.AddDate(0, 0, 1)
+	worklog.Revision++
+	worklogState(ws).movePreview = worklogs.MovePreview{Source: worklog}
+	next, refreshed := m.Update(actionKey("r"))
+	next, _ = next.(model).Update(refreshed())
+	next, _ = next.(model).Update(detail())
+	m = next.(model)
+	if !sameDay(m.selectedDate, worklog.StartedAtUTC) || m.plan != nil || m.pendingPlanID != "" {
+		t.Fatalf("move refreshed to %v but left a review for the old date: %+v", m.selectedDate, m.plan)
 	}
 }
 

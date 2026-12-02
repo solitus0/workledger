@@ -105,7 +105,7 @@ Use `n` to create a reconciliation plan and Enter to review a saved one. `d`/`w`
 
 If a historical clock rollback splits the selected reconciliation window, the form suggests a Custom range that includes both dates on either side of the rollback.
 
-Within a saved plan, `a` toggles actionable/all scopes, `A` applies eligible scopes, `f` retries failed scopes, and `u` reconciles uncertain scopes when available. Confirmation and results remain part of the workflow; use `?` for the actions currently allowed.
+Within a saved plan, `a` toggles actionable/all scopes, `A` applies eligible scopes, `f` retries failed scopes, and `u` reconciles uncertain scopes when available. Reconcile results explain when no plan was created. Press Esc or Enter to dismiss the result. Use `?` for the actions currently allowed.
 
 ## Other destinations
 

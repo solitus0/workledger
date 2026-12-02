@@ -99,9 +99,9 @@ func (m *model) startPlanLoad() tea.Cmd {
 		m.planListRange = dates
 		m.plans = nil
 		m.planSelected = 0
-		if m.plan == nil {
-			m.cancelPlanDetailLoad()
-		}
+		m.plan = nil
+		m.planItemSelected = 0
+		m.cancelPlanDetailLoad()
 	}
 	m.planListGen++
 	m.planLoading = true
@@ -515,23 +515,35 @@ func (m model) applyPlanOperationResult(msg planOperationResultMsg) (tea.Model, 
 		return m, m.startPlanLoad()
 	}
 	if msg.reconcile.Plan == nil {
-		m.setNotice(noticeInfo, "remote and local worklogs already match; no plan was created")
-		if skipped := msg.reconcile.NoPlan; skipped != nil && skipped.SkippedUnassignedCount > 0 {
-			m.setNotice(noticeInfo, fmt.Sprintf("No sync changes · skipped %d unassigned worklogs (%s)", skipped.SkippedUnassignedCount, formatDuration(skipped.SkippedUnassignedSeconds)))
+		if noPlan := msg.reconcile.NoPlan; noPlan != nil {
+			details := "Remote and local worklogs already match."
+			if noPlan.Reason == "no_matching_routes" {
+				details = "No worklogs matched the selected routes."
+			}
+			if noPlan.SkippedUnassignedCount > 0 {
+				details += fmt.Sprintf("\n\nSkipped %d unassigned worklogs (%s).", noPlan.SkippedUnassignedCount, formatDuration(noPlan.SkippedUnassignedSeconds))
+			}
+			m.openDetails("No reconcile plan created", details)
 		}
 		return m, m.startPlanLoad()
 	}
-	list := m.startPlanLoad()
-	m.plan = msg.reconcile.Plan
-	m.planItemSelected = 0
+	plan := msg.reconcile.Plan
 	if failures := planReconcileFailures(msg.reconcile); len(failures) > 0 {
 		m.openDetails("Plan saved with inspection failures", "Review this saved plan before applying. No worklogs were changed.\n\n"+strings.Join(failures, "\n\n"))
 	} else {
 		m.setNotice(noticeSuccess, "saved reconcile plan created; review it before applying")
-		if p := msg.reconcile.Plan; p.SkippedUnassignedCount > 0 {
-			m.setNotice(noticeInfo, fmt.Sprintf("Plan saved · skipped %d unassigned worklogs (%s)", p.SkippedUnassignedCount, formatDuration(p.SkippedUnassignedSeconds)))
+		if plan.SkippedUnassignedCount > 0 {
+			m.setNotice(noticeInfo, fmt.Sprintf("Plan saved · skipped %d unassigned worklogs (%s)", plan.SkippedUnassignedCount, formatDuration(plan.SkippedUnassignedSeconds)))
 		}
 	}
+	externallyChanged := m.deferredRefresh&refreshPlans != 0
+	list := m.startPlanLoad()
+	if externallyChanged {
+		m.plan = nil
+		return m, tea.Batch(list, m.startPlanDetailLoad(plan.ID))
+	}
+	m.plan = plan
+	m.planItemSelected = 0
 	return m, list
 }
 

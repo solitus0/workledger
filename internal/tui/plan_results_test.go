@@ -119,3 +119,63 @@ func TestTrackedReconcileFailureAndPartialInspectionExposeErrors(t *testing.T) {
 		t.Fatal("saved partial inspection errors disappeared")
 	}
 }
+
+func TestTrackedReconcileShowsWhyNoPlanWasCreated(t *testing.T) {
+	for _, test := range []struct {
+		reason, want string
+	}{
+		{"exact_match", "Remote and local worklogs already match."},
+		{"no_matching_routes", "No worklogs matched the selected routes."},
+	} {
+		t.Run(test.reason, func(t *testing.T) {
+			ws, deps := testWorkspace(t)
+			ws.activities = &fakeActivities{}
+			m := newModel(t.Context(), deps, ws, nil)
+			m.activeTab, m.width, m.height = plansTab, minimumWidth, minimumHeight
+			cmd := m.beginActivity("plan.reconcile", "push", func() tea.Msg {
+				return planOperationResultMsg{kind: "plan.reconcile", reconcile: reconcile.ReconcileResult{
+					NoPlan: &reconcile.ReconcileNoPlanResult{Reason: test.reason, SkippedUnassignedCount: 1, SkippedUnassignedSeconds: 1800},
+				}}
+			})
+			next, _ := m.Update(cmd())
+			m = next.(model)
+			view := stripANSI(m.render())
+			if m.overlay != detailsOverlay || m.notice != "" || !strings.Contains(view, "No reconcile plan created") ||
+				!strings.Contains(view, test.want) || !strings.Contains(view, "Skipped 1 unassigned worklogs (30m).") {
+				t.Fatalf("no-plan outcome was lost on activity completion:\n%s", view)
+			}
+		})
+	}
+}
+
+func TestReconcileCompletionReloadsNewReviewAfterExternalPoll(t *testing.T) {
+	ws, deps := testWorkspace(t)
+	m := newModel(t.Context(), deps, ws, nil)
+	m.activeTab = plansTab
+	m.planOperation = &planOperationState{kind: "plan.reconcile"}
+	older := reconcile.Plan{ID: "saved-plan", ExecutionState: "not_attempted"}
+	ws.plans.(*fakePlans).plan = reconcile.Plan{ID: older.ID, ExecutionState: "succeeded"}
+	next, _ := m.Update(pollResultMsg{changed: true})
+	next, follow := next.(model).Update(planOperationResultMsg{
+		kind: "plan.reconcile", reconcile: reconcile.ReconcileResult{Plan: &older},
+	})
+	m = next.(model)
+	if m.plan != nil || m.pendingPlanID != older.ID || follow == nil {
+		t.Fatalf("completion displayed a stale plan: %+v", m.plan)
+	}
+	queue := []tea.Cmd{follow}
+	for len(queue) > 0 {
+		cmd := queue[0]
+		queue = queue[1:]
+		switch msg := cmd().(type) {
+		case tea.BatchMsg:
+			queue = append(queue, msg...)
+		case planLoadResultMsg:
+			next, _ = m.Update(msg)
+			m = next.(model)
+		}
+	}
+	if m.plan == nil || m.plan.ID != older.ID || m.plan.ExecutionState != "succeeded" {
+		t.Fatalf("the newly saved review did not show the external outcome: %+v", m.plan)
+	}
+}
