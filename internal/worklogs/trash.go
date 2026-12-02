@@ -181,33 +181,23 @@ func (s *Service) DeleteTrash(ctx context.Context, id string, dryRun bool) (Tras
 		return TrashDeleteResult{DryRun: true, Items: []TrashRecord{record}}, nil
 	}
 
-	conn, err := s.store.DB().Conn(ctx)
-	if err != nil {
-		return TrashDeleteResult{}, err
-	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		return TrashDeleteResult{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`)
+	var result TrashDeleteResult
+	err := s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		record, err := showTrashWithQueryer(ctx, conn, id)
+		if err != nil {
+			return err
 		}
-	}()
-	record, err := showTrashWithQueryer(ctx, conn, id)
+		deletedIDs, err := deleteTrashRecordsTx(ctx, conn, []TrashRecord{record})
+		if err != nil {
+			return err
+		}
+		result = TrashDeleteResult{Items: []TrashRecord{record}, DeletedIDs: deletedIDs}
+		return nil
+	})
 	if err != nil {
 		return TrashDeleteResult{}, err
 	}
-	deletedIDs, err := deleteTrashRecordsTx(ctx, conn, []TrashRecord{record})
-	if err != nil {
-		return TrashDeleteResult{}, err
-	}
-	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		return TrashDeleteResult{}, err
-	}
-	committed = true
-	return TrashDeleteResult{Items: []TrashRecord{record}, DeletedIDs: deletedIDs}, nil
+	return result, nil
 }
 
 func (s *Service) DeleteTrashBatch(ctx context.Context, cfg config.EffectiveConfig, filters TrashDeleteFilters, dryRun bool) (TrashDeleteResult, error) {
@@ -242,33 +232,23 @@ func (s *Service) ClearTrash(ctx context.Context, dryRun bool) (TrashDeleteResul
 }
 
 func (s *Service) deleteTrashSelection(ctx context.Context, filters EffectiveTrashDeleteFilters) (TrashDeleteResult, error) {
-	conn, err := s.store.DB().Conn(ctx)
-	if err != nil {
-		return TrashDeleteResult{}, err
-	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		return TrashDeleteResult{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK`)
+	var result TrashDeleteResult
+	err := s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		items, err := listTrashForDeleteWithQueryer(ctx, conn, filters)
+		if err != nil {
+			return err
 		}
-	}()
-	items, err := listTrashForDeleteWithQueryer(ctx, conn, filters)
+		deletedIDs, err := deleteTrashRecordsTx(ctx, conn, items)
+		if err != nil {
+			return err
+		}
+		result = TrashDeleteResult{Filters: filters, Items: items, DeletedIDs: deletedIDs}
+		return nil
+	})
 	if err != nil {
 		return TrashDeleteResult{}, err
 	}
-	deletedIDs, err := deleteTrashRecordsTx(ctx, conn, items)
-	if err != nil {
-		return TrashDeleteResult{}, err
-	}
-	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		return TrashDeleteResult{}, err
-	}
-	committed = true
-	return TrashDeleteResult{Filters: filters, Items: items, DeletedIDs: deletedIDs}, nil
+	return result, nil
 }
 
 func normalizeTrashDeleteFiltersAt(cfg config.EffectiveConfig, filters TrashDeleteFilters, now func() time.Time) (EffectiveTrashDeleteFilters, error) {

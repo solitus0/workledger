@@ -41,6 +41,33 @@ func TestDeleteTrashDryRunAndExecution(t *testing.T) {
 	}
 }
 
+func TestLocalTrashPurgesDoNotReportExternalChanges(t *testing.T) {
+	store, service := newTestService(t)
+	defer store.Close()
+	seedTrashDeleteRecord(t, store, "single", TrashScopeLocal, "APP-1", "2026-05-21T09:00:00Z", "2026-05-22T09:00:00Z")
+	seedTrashDeleteRecord(t, store, "batch", TrashScopeLocal, "APP-1", "2026-05-21T10:00:00Z", "2026-05-22T09:00:00Z")
+	seedTrashDeleteRecord(t, store, "clear", TrashScopeRemote, "APP-1", "2026-05-21T11:00:00Z", "2026-05-22T09:00:00Z")
+	ctx := t.Context()
+	tracker, err := store.NewExternalChangeTracker(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+
+	assertLocalPurge := func(result TrashDeleteResult, err error) {
+		t.Helper()
+		if err != nil || len(result.DeletedIDs) != 1 {
+			t.Fatalf("purge = %+v, %v", result, err)
+		}
+		if changed, err := tracker.Poll(ctx); changed || err != nil {
+			t.Fatalf("local purge %v reported as external: %v, %v", result.DeletedIDs, changed, err)
+		}
+	}
+	assertLocalPurge(service.DeleteTrash(ctx, "single", false))
+	assertLocalPurge(service.DeleteTrashBatch(ctx, config.EffectiveConfig{Location: time.UTC}, TrashDeleteFilters{StorageScope: TrashScopeLocal}, false))
+	assertLocalPurge(service.ClearTrash(ctx, false))
+}
+
 func TestDeleteTrashBatchFiltersScopeStartAndInclusiveTrashAge(t *testing.T) {
 	store, service := newTestService(t)
 	defer store.Close()

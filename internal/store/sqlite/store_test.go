@@ -234,6 +234,42 @@ func TestChangeTrackerDetectsAnotherStoreCommit(t *testing.T) {
 	}
 }
 
+func TestChangeTrackerConcurrentPollReportsCommitOnce(t *testing.T) {
+	store, _, err := Bootstrap(filepath.Join(t.TempDir(), "worklogs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := t.Context()
+	tracker, err := store.NewChangeTracker(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	if _, err := store.DB().Exec(`INSERT INTO worklogs(id, issue_key, started_at_utc, duration_seconds, description, created_at, updated_at) VALUES('local', '', '2026-09-01T10:00:00Z', 1800, 'Fixture', '2026-09-01T10:00:00Z', '2026-09-01T10:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	type observation struct {
+		changed bool
+		err     error
+	}
+	results := make(chan observation, 2)
+	for range cap(results) {
+		go func() {
+			<-start
+			changed, err := tracker.Poll(ctx)
+			results <- observation{changed, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || first.changed == second.changed {
+		t.Fatalf("one commit must advance the shared tracker once: %+v, %+v", first, second)
+	}
+}
+
 func TestChangeTrackerDetectsSavedPlanCommit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "worklogs.db")
 	store, _, err := Bootstrap(path)

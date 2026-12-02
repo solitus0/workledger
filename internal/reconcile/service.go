@@ -1895,7 +1895,7 @@ func (s *Service) executeSavedPlan(ctx context.Context, cfg config.EffectiveConf
 		return result, err
 	}
 	if completedPlan.ExecutionState == "succeeded" {
-		if err := s.markPlanApplied(plan.ID, s.now().UTC()); err != nil {
+		if err := s.markPlanApplied(context.WithoutCancel(ctx), plan.ID, s.now().UTC()); err != nil {
 			return result, err
 		}
 	}
@@ -2060,12 +2060,6 @@ func clockifyCreateIssueTagIfMissing(clockifyCfg *config.ClockifyConfig) bool {
 
 func (s *Service) insertPlan(ctx context.Context, plan Plan) error {
 	normalizePlanSummary(&plan)
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
 	adapterFamilies, err := json.Marshal(plan.AdapterFamilies)
 	if err != nil {
 		return err
@@ -2075,105 +2069,101 @@ func (s *Service) insertPlan(ctx context.Context, plan Plan) error {
 		return err
 	}
 
-	if _, err := tx.Exec(
-		`INSERT INTO saved_plans(id, plan_direction, adapter_family, adapter_families_json, target_instances_json, config_fingerprint, window_from_utc, window_to_utc, created_at, aggregate_status, applied_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-		plan.ID,
-		plan.Direction,
-		plan.AdapterFamily,
-		string(adapterFamilies),
-		string(targetInstances),
-		plan.ConfigFingerprint,
-		sqlitestore.RFC3339UTC(plan.WindowFromUTC),
-		sqlitestore.RFC3339UTC(plan.WindowToUTC),
-		sqlitestore.RFC3339UTC(plan.CreatedAt),
-		plan.PlanningStatus,
-	); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-
-	var itemStatement *sql.Stmt
-	if len(plan.Items) > 0 {
-		itemStatement, err = tx.PrepareContext(ctx, `INSERT INTO saved_plan_items(
-			id, plan_id, issue_key, plan_direction, target_adapter_family, target_adapter_instance, target_issue, route_profile,
-			window_from_utc, window_to_utc, plan_status, planned_action, comparison_status, reason_code, reason_detail,
-			payload_json, inspection_summary_json, delivery_key, content_hash, local_row_count, local_total_seconds,
-			remote_row_count, remote_total_seconds
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-		if err != nil {
-			return err
-		}
-		defer itemStatement.Close()
-	}
-	for _, item := range plan.Items {
-		payload, err := json.Marshal(item.Payload)
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		inspection, err := json.Marshal(item.InspectionSummary)
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if _, err := itemStatement.Exec(
-			item.ID,
-			item.PlanID,
-			item.IssueKey,
-			item.PlanDirection,
-			item.TargetAdapterFamily,
-			item.TargetAdapterInstance,
-			item.TargetIssue,
-			nullIfEmpty(item.RouteProfile),
-			sqlitestore.RFC3339UTC(item.WindowFromUTC),
-			sqlitestore.RFC3339UTC(item.WindowToUTC),
-			item.PlanStatus,
-			item.PlannedAction,
-			item.ComparisonStatus,
-			item.ReasonCode,
-			item.ReasonDetail,
-			string(payload),
-			string(inspection),
-			item.DeliveryKey,
-			hashPayload(payload),
-			item.LocalRowCount,
-			item.LocalTotal,
-			item.RemoteRowCount,
-			item.RemoteTotal,
+	return s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx,
+			`INSERT INTO saved_plans(id, plan_direction, adapter_family, adapter_families_json, target_instances_json, config_fingerprint, window_from_utc, window_to_utc, created_at, aggregate_status, applied_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+			plan.ID,
+			plan.Direction,
+			plan.AdapterFamily,
+			string(adapterFamilies),
+			string(targetInstances),
+			plan.ConfigFingerprint,
+			sqlitestore.RFC3339UTC(plan.WindowFromUTC),
+			sqlitestore.RFC3339UTC(plan.WindowToUTC),
+			sqlitestore.RFC3339UTC(plan.CreatedAt),
+			plan.PlanningStatus,
 		); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
-	}
 
-	var findingStatement *sql.Stmt
-	if len(plan.Findings) > 0 {
-		findingStatement, err = tx.PrepareContext(ctx, `INSERT INTO saved_plan_findings(id, plan_id, source_row_id, reason_code, reason_detail, payload_json) VALUES(?, ?, ?, ?, ?, ?)`)
-		if err != nil {
-			return err
+		var itemStatement *sql.Stmt
+		if len(plan.Items) > 0 {
+			itemStatement, err = conn.PrepareContext(ctx, `INSERT INTO saved_plan_items(
+				id, plan_id, issue_key, plan_direction, target_adapter_family, target_adapter_instance, target_issue, route_profile,
+				window_from_utc, window_to_utc, plan_status, planned_action, comparison_status, reason_code, reason_detail,
+				payload_json, inspection_summary_json, delivery_key, content_hash, local_row_count, local_total_seconds,
+				remote_row_count, remote_total_seconds
+			) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			if err != nil {
+				return err
+			}
+			defer itemStatement.Close()
 		}
-		defer findingStatement.Close()
-	}
-	for _, finding := range plan.Findings {
-		payload, err := json.Marshal(finding.Payload)
-		if err != nil {
-			_ = tx.Rollback()
-			return err
+		for _, item := range plan.Items {
+			payload, err := json.Marshal(item.Payload)
+			if err != nil {
+				return err
+			}
+			inspection, err := json.Marshal(item.InspectionSummary)
+			if err != nil {
+				return err
+			}
+			if _, err := itemStatement.ExecContext(ctx,
+				item.ID,
+				item.PlanID,
+				item.IssueKey,
+				item.PlanDirection,
+				item.TargetAdapterFamily,
+				item.TargetAdapterInstance,
+				item.TargetIssue,
+				nullIfEmpty(item.RouteProfile),
+				sqlitestore.RFC3339UTC(item.WindowFromUTC),
+				sqlitestore.RFC3339UTC(item.WindowToUTC),
+				item.PlanStatus,
+				item.PlannedAction,
+				item.ComparisonStatus,
+				item.ReasonCode,
+				item.ReasonDetail,
+				string(payload),
+				string(inspection),
+				item.DeliveryKey,
+				hashPayload(payload),
+				item.LocalRowCount,
+				item.LocalTotal,
+				item.RemoteRowCount,
+				item.RemoteTotal,
+			); err != nil {
+				return err
+			}
 		}
-		if _, err := findingStatement.Exec(
-			finding.ID,
-			finding.PlanID,
-			finding.SourceRowID,
-			finding.ReasonCode,
-			finding.ReasonDetail,
-			string(payload),
-		); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-	}
 
-	return tx.Commit()
+		var findingStatement *sql.Stmt
+		if len(plan.Findings) > 0 {
+			findingStatement, err = conn.PrepareContext(ctx, `INSERT INTO saved_plan_findings(id, plan_id, source_row_id, reason_code, reason_detail, payload_json) VALUES(?, ?, ?, ?, ?, ?)`)
+			if err != nil {
+				return err
+			}
+			defer findingStatement.Close()
+		}
+		for _, finding := range plan.Findings {
+			payload, err := json.Marshal(finding.Payload)
+			if err != nil {
+				return err
+			}
+			if _, err := findingStatement.ExecContext(ctx,
+				finding.ID,
+				finding.PlanID,
+				finding.SourceRowID,
+				finding.ReasonCode,
+				finding.ReasonDetail,
+				string(payload),
+			); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
 }
 
 func (s *Service) loadPlanItems(planID string) ([]PlanItem, error) {
@@ -2519,13 +2509,17 @@ func hashPayload(payload []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Service) markPlanApplied(id string, appliedAt time.Time) error {
-	_, err := s.store.DB().Exec(`UPDATE saved_plans SET applied_at = ? WHERE id = ?`, sqlitestore.RFC3339UTC(appliedAt), id)
+func (s *Service) markPlanApplied(ctx context.Context, id string, appliedAt time.Time) error {
+	_, err := s.store.ExecDomainWrite(ctx, `UPDATE saved_plans SET applied_at = ? WHERE id = ?`, sqlitestore.RFC3339UTC(appliedAt), id)
 	return err
 }
 
 func (s *Service) recordDeliveryAttempt(planID, itemID, state, message string) error {
-	return insertDeliveryAttempt(context.Background(), s.store.DB(), planID, itemID, state, message, s.now().UTC())
+	// A terminal outcome must be recorded even if the operation was canceled.
+	ctx := context.Background()
+	return s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		return insertDeliveryAttempt(ctx, conn, planID, itemID, state, message, s.now().UTC())
+	})
 }
 
 type deliveryAttemptExecer interface {

@@ -649,37 +649,22 @@ func (s *Service) Delete(ctx context.Context, id string, expectedRevision int64)
 		return DeleteResult{}, ValidationError{Issues: []ValidationIssue{{Field: "revision", Message: "expected revision is required"}}}
 	}
 	deletedAt := s.now().UTC()
-	tx, err := s.store.DB().BeginTx(ctx, nil)
+	var deleted []DeleteMapping
+	err = s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		if current.Revision != expectedRevision {
+			return fmt.Errorf("%w: worklog changed since it was loaded", ErrConflict)
+		}
+		var err error
+		deleted, err = archiveAndDeleteWorklogsTx(ctx, conn, []LocalWorklog{current}, deletedAt)
+		return err
+	})
 	if err != nil {
-		return DeleteResult{}, err
-	}
-
-	trashIDs, err := archiveLocalUserDeletedTx(ctx, tx, []LocalWorklog{current}, deletedAt)
-	if err != nil {
-		_ = tx.Rollback()
-		return DeleteResult{}, err
-	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM worklogs WHERE id = ? AND revision = ?`, id, expectedRevision)
-	if err != nil {
-		_ = tx.Rollback()
-		return DeleteResult{}, err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		_ = tx.Rollback()
-		return DeleteResult{}, err
-	}
-	if affected == 0 {
-		_ = tx.Rollback()
-		return DeleteResult{}, fmt.Errorf("%w: worklog changed since it was loaded", ErrConflict)
-	}
-	if err := tx.Commit(); err != nil {
 		return DeleteResult{}, err
 	}
 
 	return DeleteResult{
 		ID:        current.ID,
-		TrashID:   trashIDs[0],
+		TrashID:   deleted[0].TrashID,
 		IssueKey:  current.IssueKey,
 		DeletedAt: deletedAt,
 	}, nil
@@ -709,21 +694,14 @@ func (s *Service) DeleteBatch(ctx context.Context, cfg config.EffectiveConfig, f
 		return result, nil
 	}
 
-	tx, err := s.store.DB().BeginTx(ctx, nil)
+	err = s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		var err error
+		result.Deleted, err = archiveAndDeleteWorklogsTx(ctx, conn, items, operationNow)
+		return err
+	})
 	if err != nil {
 		return DeleteBatchResult{}, err
 	}
-
-	result.Deleted, err = archiveAndDeleteWorklogsTx(ctx, tx, items, operationNow)
-	if err != nil {
-		_ = tx.Rollback()
-		return DeleteBatchResult{}, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return DeleteBatchResult{}, err
-	}
-
 	return result, nil
 }
 
@@ -749,29 +727,23 @@ func (s *Service) DeleteBatchExpected(ctx context.Context, cfg config.EffectiveC
 		expectedByID[item.ID] = item.Revision
 	}
 
-	tx, err := s.store.DB().BeginTx(ctx, nil)
+	result := DeleteBatchResult{Filters: EffectiveDeleteFilters{EffectiveFilters: effective}}
+	err = s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		items, err := s.listActiveWithQueryer(ctx, effective, conn)
+		if err != nil {
+			return err
+		}
+		if !matchesDeleteExpectations(items, expectedByID) {
+			return fmt.Errorf("%w: selected worklogs changed since confirmation", ErrConflict)
+		}
+		result.Items = items
+		result.Deleted, err = archiveAndDeleteWorklogsTx(ctx, conn, items, s.now().UTC())
+		return err
+	})
 	if err != nil {
 		return DeleteBatchResult{}, err
 	}
-	items, err := s.listActiveWithQueryer(ctx, effective, tx)
-	if err != nil {
-		_ = tx.Rollback()
-		return DeleteBatchResult{}, err
-	}
-	if !matchesDeleteExpectations(items, expectedByID) {
-		_ = tx.Rollback()
-		return DeleteBatchResult{}, fmt.Errorf("%w: selected worklogs changed since confirmation", ErrConflict)
-	}
-
-	deleted, err := archiveAndDeleteWorklogsTx(ctx, tx, items, s.now().UTC())
-	if err != nil {
-		_ = tx.Rollback()
-		return DeleteBatchResult{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return DeleteBatchResult{}, err
-	}
-	return DeleteBatchResult{Filters: EffectiveDeleteFilters{EffectiveFilters: effective}, Items: items, Deleted: deleted}, nil
+	return result, nil
 }
 
 func normalizeDeleteFiltersAt(cfg config.EffectiveConfig, filters DeleteFilters, now func() time.Time) (EffectiveDeleteFilters, error) {
@@ -817,7 +789,7 @@ func matchesDeleteExpectations(items []LocalWorklog, expectedByID map[string]int
 	return true
 }
 
-func archiveAndDeleteWorklogsTx(ctx context.Context, tx *sql.Tx, items []LocalWorklog, deletedAt time.Time) ([]DeleteMapping, error) {
+func archiveAndDeleteWorklogsTx(ctx context.Context, tx worklogPreparer, items []LocalWorklog, deletedAt time.Time) ([]DeleteMapping, error) {
 	trashIDs, err := archiveLocalUserDeletedTx(ctx, tx, items, deletedAt)
 	if err != nil {
 		return nil, err
@@ -845,7 +817,7 @@ func archiveAndDeleteWorklogsTx(ctx context.Context, tx *sql.Tx, items []LocalWo
 	return deleted, nil
 }
 
-func archiveLocalUserDeletedTx(ctx context.Context, tx *sql.Tx, items []LocalWorklog, deletedAt time.Time) ([]string, error) {
+func archiveLocalUserDeletedTx(ctx context.Context, tx worklogPreparer, items []LocalWorklog, deletedAt time.Time) ([]string, error) {
 	archive := make([]TrashArchiveInput, 0, len(items))
 	for index := range items {
 		item := &items[index]

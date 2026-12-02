@@ -251,36 +251,33 @@ func (s *Service) ApplyIssueMetadata(ctx context.Context, patches []IssueMetadat
 	if dry {
 		return ctx.Err()
 	}
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	updatedAt := s.now().UTC().Format(time.RFC3339)
-	upsert, err := tx.PrepareContext(ctx, `INSERT INTO issues(issue_key, title, epic, max_estimate_seconds, created_at, updated_at)
+	return s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		updatedAt := s.now().UTC().Format(time.RFC3339)
+		upsert, err := conn.PrepareContext(ctx, `INSERT INTO issues(issue_key, title, epic, max_estimate_seconds, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(issue_key) DO UPDATE SET
         title = CASE WHEN ? THEN excluded.title ELSE issues.title END,
         epic = CASE WHEN ? THEN excluded.epic ELSE issues.epic END,
         max_estimate_seconds = CASE WHEN ? THEN excluded.max_estimate_seconds ELSE issues.max_estimate_seconds END,
         updated_at = excluded.updated_at`)
-	if err != nil {
-		return err
-	}
-	defer upsert.Close()
-	for _, patch := range patches {
-		var title, epic any
-		if patch.Title != nil {
-			title = strings.TrimSpace(*patch.Title)
-		}
-		if patch.Epic != nil {
-			epic = strings.TrimSpace(*patch.Epic)
-		}
-		_, err = upsert.ExecContext(ctx, patch.IssueKey, title, epic, patch.MaxEstimateSeconds, updatedAt, updatedAt, patch.TitleSet, patch.EpicSet, patch.MaxEstimateSet)
 		if err != nil {
 			return err
 		}
-	}
-	return tx.Commit()
+		defer upsert.Close()
+		for _, patch := range patches {
+			var title, epic any
+			if patch.Title != nil {
+				title = strings.TrimSpace(*patch.Title)
+			}
+			if patch.Epic != nil {
+				epic = strings.TrimSpace(*patch.Epic)
+			}
+			_, err = upsert.ExecContext(ctx, patch.IssueKey, title, epic, patch.MaxEstimateSeconds, updatedAt, updatedAt, patch.TitleSet, patch.EpicSet, patch.MaxEstimateSet)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 type IssueSummary struct {

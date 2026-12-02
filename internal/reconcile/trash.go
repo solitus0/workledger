@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -55,15 +56,10 @@ func (s *Service) archiveRemoteTrashRows(ctx context.Context, item PlanItem, row
 		})
 	}
 
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := worklogs.InsertTrashRowsTx(ctx, tx, inputs); err != nil {
-		_ = tx.Rollback()
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+		_, err := worklogs.InsertTrashRowsTx(ctx, conn, inputs)
+		return err
+	}); err != nil {
 		return 0, err
 	}
 	return len(inputs), nil

@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -60,15 +62,21 @@ func (e *OpenExistingError) Unwrap() error {
 }
 
 type Store struct {
-	db *sql.DB
+	db              *sql.DB
+	trackerMu       sync.Mutex
+	externalTracker *ChangeTracker
 }
 
 type ChangeTracker struct {
+	mu      sync.Mutex
 	conn    *sql.Conn
 	query   string
 	version int64
 	closed  bool
+	local   []revisionSpan
 }
+
+type revisionSpan struct{ before, after int64 }
 
 type BootstrapStatus string
 
@@ -717,7 +725,22 @@ func sqliteDSN(path string, readOnly bool) string {
 }
 
 func (s *Store) NewChangeTracker(ctx context.Context) (*ChangeTracker, error) {
-	return s.newChangeTracker(ctx, `SELECT revision FROM domain_change_state WHERE id = 1`)
+	return s.newChangeTracker(ctx, domainRevisionQuery)
+}
+
+const domainRevisionQuery = `SELECT revision FROM domain_change_state WHERE id = 1`
+
+// NewExternalChangeTracker observes domain commits from other stores. Start it
+// before this Store begins writing so local transactions can report their revisions.
+func (s *Store) NewExternalChangeTracker(ctx context.Context) (*ChangeTracker, error) {
+	tracker, err := s.NewChangeTracker(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.trackerMu.Lock()
+	defer s.trackerMu.Unlock()
+	s.externalTracker = tracker
+	return tracker, nil
 }
 
 // NewActivityChangeTracker detects commits from other SQLite connections,
@@ -740,19 +763,34 @@ func (s *Store) newChangeTracker(ctx context.Context, query string) (*ChangeTrac
 }
 
 func (t *ChangeTracker) Poll(ctx context.Context) (bool, error) {
-	if t.closed {
-		return false, errors.New("change tracker is closed")
-	}
-	var version int64
-	if err := t.conn.QueryRowContext(ctx, t.query).Scan(&version); err != nil {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	before, after, err := t.pollRevision(ctx)
+	if err != nil {
 		return false, err
 	}
-	changed := version != t.version
-	t.version = version
-	return changed, nil
+	remaining := after - before
+	t.local = slices.DeleteFunc(t.local, func(span revisionSpan) bool {
+		remaining -= max(0, min(after, span.after)-max(before, span.before))
+		return span.after <= after
+	})
+	return remaining > 0, nil
+}
+
+func (t *ChangeTracker) pollRevision(ctx context.Context) (before, after int64, err error) {
+	if t.closed {
+		return 0, 0, errors.New("change tracker is closed")
+	}
+	if err := t.conn.QueryRowContext(ctx, t.query).Scan(&after); err != nil {
+		return 0, 0, err
+	}
+	before, t.version = t.version, after
+	return before, after, nil
 }
 
 func (t *ChangeTracker) Close() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.closed {
 		return nil
 	}

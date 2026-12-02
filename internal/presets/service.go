@@ -102,7 +102,7 @@ func (s *Service) Create(ctx context.Context, cfg config.EffectiveConfig, input 
 	}
 	now := s.now().UTC()
 	preset := Preset{ID: uuid.NewString(), Name: name, IssueKey: issue, StartTime: start, DurationSeconds: seconds, Description: description, CreatedAt: now, UpdatedAt: now, Revision: 1}
-	_, err = s.store.DB().ExecContext(ctx, `INSERT INTO worklog_presets(id, name, issue_key, start_time, duration_seconds, description, created_at, updated_at, revision) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+	_, err = s.store.ExecDomainWrite(ctx, `INSERT INTO worklog_presets(id, name, issue_key, start_time, duration_seconds, description, created_at, updated_at, revision) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1)`,
 		preset.ID, preset.Name, preset.IssueKey, preset.StartTime, preset.DurationSeconds, preset.Description, sqlitestore.RFC3339UTC(now), sqlitestore.RFC3339UTC(now))
 	if uniqueConstraint(err) {
 		return Preset{}, ValidationError{Issues: []ValidationIssue{{Field: "name", Message: "preset name already exists"}}}
@@ -201,7 +201,7 @@ func (s *Service) Update(ctx context.Context, cfg config.EffectiveConfig, curren
 		expected = patch.ExpectedRevision
 	}
 	now := s.now().UTC()
-	result, err := s.store.DB().ExecContext(ctx, `UPDATE worklog_presets SET name = ?, issue_key = ?, start_time = ?, duration_seconds = ?, description = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`,
+	result, err := s.store.ExecDomainWrite(ctx, `UPDATE worklog_presets SET name = ?, issue_key = ?, start_time = ?, duration_seconds = ?, description = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?`,
 		name, issue, start, seconds, description, sqlitestore.RFC3339UTC(now), current.ID, expected)
 	if uniqueConstraint(err) {
 		return Preset{}, ValidationError{Issues: []ValidationIssue{{Field: "name", Message: "preset name already exists"}}}
@@ -227,7 +227,7 @@ func (s *Service) Delete(ctx context.Context, name string, expectedRevision int6
 	if expectedRevision <= 0 {
 		expectedRevision = current.Revision
 	}
-	result, err := s.store.DB().ExecContext(ctx, `DELETE FROM worklog_presets WHERE id = ? AND revision = ?`, current.ID, expectedRevision)
+	result, err := s.store.ExecDomainWrite(ctx, `DELETE FROM worklog_presets WHERE id = ? AND revision = ?`, current.ID, expectedRevision)
 	if err != nil {
 		return DeleteResult{}, err
 	}
