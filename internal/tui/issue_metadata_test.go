@@ -168,8 +168,9 @@ func TestExternalMetadataRefreshUpdatesUsageAndPreservesSelection(t *testing.T) 
 	worklogState(ws).issueTotals = map[string]int{selected.IssueKey: 10 * 3600}
 	next, _ := m.Update(pollResultMsg{changed: true})
 	m = next.(model)
-	next, cmd := m.Update(worklogResultMsg{generation: m.worklogGen, date: m.selectedDate, items: m.worklogs,
-		metadata: map[string]worklogs.IssueMetadata{selected.IssueKey: {Title: "Updated title", MaxEstimateSeconds: &newEstimate}}})
+	result := loadedWorklogRows(m.worklogGen, m.selectedDate, m.worklogs)
+	result.context.Metadata = map[string]worklogs.IssueMetadata{selected.IssueKey: {Title: "Updated title", MaxEstimateSeconds: &newEstimate}}
+	next, cmd := m.Update(result)
 	m = next.(model)
 	if m.selectedWorklog().ID != selected.ID || cmd == nil {
 		t.Fatal("metadata refresh lost selection or skipped aggregate refresh")

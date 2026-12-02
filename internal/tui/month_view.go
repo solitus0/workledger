@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,7 +16,10 @@ func (m model) renderMonthWorkspace(width, height int) string {
 	compact := monthCalendarCompact(m.selectedDate, height)
 	lines = append(lines, m.monthCalendarRows(width-2, compact)...)
 	empty, short := m.monthGaps()
-	summary := fmt.Sprintf("Past weekdays: %d empty · %d short · %s/day quota", empty, short, formatDuration(m.dailyQuotaSeconds()))
+	summary := fmt.Sprintf("Past weekdays: %d empty · %d short · %s/day quota", empty, short, formatEstimateDuration(int64(m.defaultDailyQuotaSeconds())))
+	if slices.ContainsFunc(m.contextDays, func(day worklogs.ContextDay) bool { return day.QuotaOverridden }) {
+		summary = fmt.Sprintf("Past days with quota: %d empty · %d short", empty, short)
+	}
 	if len(m.contextDays) == 0 {
 		summary = "No monthly context available."
 		if m.worklogLoading {
@@ -76,7 +80,7 @@ func (m model) monthCalendarRows(width int, compact bool) []string {
 	for _, day := range m.contextDays {
 		days[day.Date] = day
 	}
-	today := beginningOfDay(m.deps.now(), m.workspace.cfg.Location)
+	today := worklogs.CivilDate(m.deps.now().In(m.workspace.cfg.Location))
 	start, end := monthBounds(m.selectedDate)
 	offset := (int(start.Weekday()) + 6) % 7
 	for week := 0; week < monthCalendarWeeks(start); week++ {
@@ -84,10 +88,11 @@ func (m model) monthCalendarRows(width int, compact bool) []string {
 		for column := 0; column < 7; column++ {
 			date := start.AddDate(0, 0, week*7+column-offset)
 			dateText, durationText, color := "", "", m.colors.Secondary
-			if !date.Before(start) && !date.After(end) {
+			_, exists := worklogs.LocalDayStart(date, m.workspace.cfg.Location)
+			if exists && !date.Before(start) && !date.After(end) {
 				day, known := days[date.Format("2006-01-02")]
 				flags := ""
-				if known && date.Before(today) && isWeekday(date) && day.BookedSeconds < m.dailyQuotaSeconds() {
+				if known && date.Before(today) && dayHasQuota(date, day) && day.BookedSeconds < m.quotaForDay(day) {
 					flags += "?"
 				}
 				if len(day.Collisions) > 0 {
@@ -148,19 +153,23 @@ func (m model) monthCalendarRows(width int, compact bool) []string {
 }
 
 func (m model) monthGaps() (empty, short int) {
-	today := beginningOfDay(m.deps.now(), m.workspace.cfg.Location)
+	today := worklogs.CivilDate(m.deps.now().In(m.workspace.cfg.Location))
 	for _, day := range m.contextDays {
-		date, err := time.ParseInLocation("2006-01-02", day.Date, m.workspace.cfg.Location)
-		if err != nil || !date.Before(today) || !isWeekday(date) {
+		date, err := time.Parse(time.DateOnly, day.Date)
+		if err != nil || !date.Before(today) || !dayHasQuota(date, day) || day.BookedSeconds >= m.quotaForDay(day) {
 			continue
 		}
 		if day.BookedSeconds == 0 {
 			empty++
-		} else if day.BookedSeconds < m.dailyQuotaSeconds() {
+		} else {
 			short++
 		}
 	}
 	return empty, short
+}
+
+func dayHasQuota(date time.Time, day worklogs.ContextDay) bool {
+	return day.QuotaOverridden || isWeekday(date)
 }
 
 func isWeekday(date time.Time) bool {
@@ -179,14 +188,17 @@ func (m model) renderMonthDayDetail(width, height int) string {
 		heading += " · today in progress"
 	case m.selectedDate.After(today):
 		heading += " · pending"
-	case isWeekday(m.selectedDate) && booked < m.dailyQuotaSeconds():
-		heading += " · " + formatDuration(m.dailyQuotaSeconds()-booked) + " short"
+	case dayHasQuota(m.selectedDate, m.dayContext) && booked < m.dailyQuotaSeconds():
+		heading += " · " + formatEstimateDuration(int64(m.dailyQuotaSeconds()-booked)) + " short"
 	}
 	lines := []string{truncate(heading, width)}
-	timeline := m.renderDayTimelineWidth(nil, "", width)
-	if height >= lipgloss.Height(timeline)+3 {
-		lines = append(lines, timeline)
-		legend := wrapIssueDescription(m.renderTimelineLegendWidth(nil, "", width), width)
+	if issue := m.dayContext.ScheduleIssue; issue != nil {
+		lines = append(lines, m.paint(truncate(issue.Message, width), m.colors.Destructive))
+	}
+	timeline := m.renderTimeline(m.selectedDayTimeline(nil, ""), width, false, false)
+	if height >= lipgloss.Height(timeline.bar)+3 {
+		lines = append(lines, timeline.bar)
+		legend := wrapIssueDescription(timeline.legend, width)
 		if height >= lipgloss.Height(strings.Join(lines, "\n"))+len(legend)+2 {
 			lines = append(lines, "")
 			lines = append(lines, legend...)

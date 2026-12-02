@@ -49,6 +49,11 @@ type worklogMutations interface {
 	DeleteBatchExpected(context.Context, config.EffectiveConfig, worklogs.ListFilters, []worklogs.DeleteExpectation) (worklogs.DeleteBatchResult, error)
 }
 
+type dayScheduleService interface {
+	ShowDaySchedule(context.Context, config.EffectiveConfig, string) (worklogs.DaySchedule, error)
+	SetDaySchedule(context.Context, config.EffectiveConfig, string, worklogs.DaySchedulePatch, *string) (worklogs.DaySchedule, error)
+}
+
 type trashService interface {
 	ListTrash(config.EffectiveConfig, worklogs.TrashFilters) ([]worklogs.TrashRecord, worklogs.EffectiveFilters, error)
 	RestoreTrash(context.Context, config.EffectiveConfig, string) (worklogs.TrashRestoreItem, error)
@@ -96,6 +101,7 @@ type workspace struct {
 	cfg             config.EffectiveConfig
 	worklogs        worklogQueries
 	mutations       worklogMutations
+	schedules       dayScheduleService
 	trash           trashService
 	presets         presetService
 	issues          issueService
@@ -147,7 +153,7 @@ func openWorkspace(ctx context.Context) (*workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	tracker, err := store.NewChangeTracker(ctx)
+	tracker, err := store.NewExternalChangeTracker(ctx)
 	if err != nil {
 		_ = store.Close()
 		return nil, err
@@ -163,6 +169,7 @@ func openWorkspace(ctx context.Context) (*workspace, error) {
 		cfg:             cfg,
 		worklogs:        worklogService,
 		mutations:       worklogService,
+		schedules:       worklogService,
 		trash:           worklogService,
 		presets:         presets.NewService(store),
 		issues:          worklogService,

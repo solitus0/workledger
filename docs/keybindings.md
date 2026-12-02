@@ -19,7 +19,7 @@ Closing Actions with `Esc` or `?` restores the current draft, selection, focus, 
 | `Enter` | Open the selected day or expand details |
 | `r` | Refresh the current local view or retry its load |
 | `g` | Toggle Activity |
-| `Esc` | Close or step back; changed drafts require an explicit discard choice |
+| `Esc` | Close or step back. Worklog, preset, and issue drafts prompt before discarding |
 | `F2` | Full draft, issue-inspector, or Activity details |
 | `q` | Quit while browsing |
 | `Ctrl+C` | Interrupt |
@@ -35,6 +35,7 @@ Input fields retain text editing behavior for navigation keys.
 | `←` / `→`, `h` / `l` | Previous/next day in Day; previous/next week in Week |
 | `↑` / `↓`, `j` / `k` | Select an entry in Day/Unassigned or a day in Week |
 | `a` / `A` | Blank add / add from preset |
+| `s` | Edit the selected date’s schedule in Day, Week, or Month |
 | `e` / `M` | Edit / preview a move for the selected Day entry |
 | `D` | Confirm trashing the selected entry, or the selected whole day in Week |
 | `/` | Find within the loaded day or Unassigned list |
@@ -43,13 +44,19 @@ Input fields retain text editing behavior for navigation keys.
 | `Ctrl+A` | Mark all matches |
 | `b` | Assign an issue to the marked batch |
 
-In Month, left/right changes the selected date, up/down changes it by a week, and `PgUp`/`PgDn` changes calendar months. Enter opens the selected day. Add uses the selected date; edit and delete require opening Day. Month shows local booked time, gaps, collisions, and temporal markers. Its nominal weekday quota view does not account for holidays or leave.
+In Month, left/right changes the selected date, up/down moves between weeks in the same weekday column, and `PgUp`/`PgDn` changes calendar months. The arrows pass over skipped dates and stop at the month boundary. Enter opens the selected day. Add uses the selected date; edit and delete require opening Day. Month shows local booked time, gaps, collisions, and temporal markers. Quota reporting covers weekdays and weekends with a saved quota.
+
+On historical dates split by a clock rollback, the timeline marks intervening time from another date with `·`.
 
 The Day and Unassigned action bars prioritize Add, Edit, Details, Find and Mark. Move, trash, presets, view switching and other shortcuts remain available through searchable Actions and their direct keys. Marking records exposes batch controls.
 
 For a marked batch, open assignment with `b` and the issue picker with `Ctrl+K`. Once the picker has loaded a selection, Enter fills the assignment field. Use Esc to return from search to browsing, and `/` or **Find issues** in Actions to search again.
 
 Marked IDs survive dates, filters, and refresh. `Esc` finishes a range, then clears marks, then clears a filter. See the displayed count for selections outside the visible list.
+
+## Edit a daily schedule
+
+Press `s` or choose **Edit day schedule** from Actions. Use `Tab` and `Shift+Tab` to move between fields. Clear a clock or quota field to inherit its YAML default. In the Lunch row, use the left and right arrows to choose Inherit, Custom, or No lunch. Custom shows separate lunch start and end fields. Save with `Ctrl+S` or cancel with `Esc`. If another process saved the same date, the editor keeps your draft and offers `Ctrl+R` to discard it and load the latest values.
 
 ## Worklog forms and Move
 
@@ -95,6 +102,8 @@ Metadata and history scroll independently. `Esc` or left returns to the list. Du
 ## Plans
 
 Use `n` to create a reconciliation plan and Enter to review a saved one. `d`/`w` switches the plan list’s day/week range; `h`/`l` moves the range and `t` returns to today.
+
+If a historical clock rollback splits the selected reconciliation window, the form suggests a Custom range that includes both dates on either side of the rollback.
 
 Within a saved plan, `a` toggles actionable/all scopes, `A` applies eligible scopes, `f` retries failed scopes, and `u` reconciles uncertain scopes when available. Confirmation and results remain part of the workflow; use `?` for the actions currently allowed.
 

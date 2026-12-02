@@ -69,6 +69,8 @@ func (m model) dispatchInteraction(kind interactionKind, msg tea.Msg, key string
 		if key != "" {
 			return m.updateMove(key)
 		}
+	case interactionDaySchedule:
+		return m.updateDayScheduleForm(msg, key)
 	case interactionWorklogForm:
 		return m.updateForm(msg)
 	case interactionWorklogSearch:

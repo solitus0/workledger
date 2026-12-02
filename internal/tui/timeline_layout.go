@@ -17,6 +17,7 @@ const (
 	timelineLunch
 	timelineProposed
 	timelineConflict
+	timelineOutsideDate
 )
 
 type timelineSpan struct{ first, end int }
@@ -24,7 +25,7 @@ type timelinePlan struct {
 	scale       timelineScale
 	cells       []timelineState
 	divisions   map[int]int
-	selected    timelineSpan
+	selected    []timelineSpan
 	framed      bool
 	visibility  timelineVisibility
 	ruler       string
@@ -32,48 +33,62 @@ type timelinePlan struct {
 	lunchColumn int
 }
 
-// buildTimelinePlan reads domain state and computes geometry without styling
-// or drawing. Selection never participates in the occupancy calculation.
-func (m model) buildTimelinePlan(previewRecords []worklogs.LocalWorklog, selectedID string, width int) (timelinePlan, bool) {
-	visibility := timelineVisibility{}
-	startText, endText := m.workdayBounds()
-	workdayStart, startErr := m.clockOnSelectedDay(startText)
-	workdayEnd, endErr := m.clockOnSelectedDay(endText)
-	if startErr != nil || endErr != nil || !workdayStart.Before(workdayEnd) {
-		return timelinePlan{}, false
+type timelineInput struct {
+	date               time.Time
+	hours              worklogs.WorkdayHours
+	lunchLabel         string
+	quotaSeconds       int
+	bookings, proposed []worklogs.LocalWorklog
+	selected           *worklogs.LocalWorklog
+	conflict           bool
+}
+
+type timelineLayout struct {
+	width          int
+	framed         bool
+	hourlyOvertime bool
+}
+
+// buildTimelinePlan computes one scale for the bar, selection, and legend.
+func buildTimelinePlan(input timelineInput, layout timelineLayout) (timelinePlan, bool) {
+	visibility := timelineVisibility{proposed: len(input.proposed) > 0, conflict: input.conflict}
+	workdayStart, workdayEnd := input.hours.Start, input.hours.End
+	if !workdayStart.Before(workdayEnd) {
+		return timelinePlan{visibility: visibility}, false
 	}
-	bookings := m.timelineWorklogs()
-	records := appendTimelineRecords(bookings, previewRecords)
-	day := beginningOfDay(m.selectedDate, m.workspace.cfg.Location)
-	analysis := worklogs.AnalyzeDayIntervals(day, records)
-	overtimeStart, hasOvertime := analysis.QuotaCrossing(time.Duration(m.dailyQuotaSeconds()) * time.Second)
+	records := appendTimelineRecords(input.bookings, input.proposed)
+	analysis := worklogs.AnalyzeDayIntervals(input.date, records)
+	overtimeStart, hasOvertime := analysis.QuotaCrossing(time.Duration(input.quotaSeconds) * time.Second)
 	visibility.overtime = hasOvertime
 	timelineStart, timelineEnd := analysis.ExpandBounds(workdayStart, workdayEnd)
-	framed := width >= 60 && calculateLayout(m.width, m.height, m.activityVisible()).workspace.height >= 23
-	availableWidth := max(3, width)
+	framed := layout.framed
+	availableWidth := max(3, layout.width)
 	if framed {
-		availableWidth = max(3, width-4)
+		availableWidth = max(3, layout.width-4)
 	}
 	scale := newTimelineScale(timelineStart, timelineEnd, availableWidth)
 	barWidth := scale.width
-	selectedStart, selectedEnd, hasSelection := m.selectedTimelineInterval(selectedID, timelineStart, timelineEnd)
-	visibility.selected = hasSelection
 	cells := make([]timelineState, barWidth)
 	for index := range cells {
 		local := scale.midpoint(index)
+		if !analysis.ContainsInstant(local) {
+			cells[index] = timelineOutsideDate
+			visibility.outsideDate = true
+			continue
+		}
 		state := timelineFree
-		persisted := worklogAt(bookings, local)
+		persisted := worklogAt(input.bookings, local)
 		if persisted != nil {
 			if hasOvertime && !local.Before(overtimeStart) {
 				state = timelineOvertime
 			} else {
 				state = timelineBooked
 			}
-		} else if m.inLunch(local) {
+		} else if !local.Before(input.hours.LunchStart) && local.Before(input.hours.LunchEnd) {
 			state = timelineLunch
 		}
-		if preview := worklogAt(previewRecords, local); preview != nil {
-			if persisted != nil && m.form != nil && m.form.previewConflict != "" {
+		if preview := worklogAt(input.proposed, local); preview != nil {
+			if persisted != nil && input.conflict {
 				state = timelineConflict
 			} else if hasOvertime && !local.Before(overtimeStart) {
 				state = timelineOvertime
@@ -83,33 +98,51 @@ func (m model) buildTimelinePlan(previewRecords []worklogs.LocalWorklog, selecte
 		}
 		cells[index] = state
 	}
-	divisions := timelineCellColumns(scale, timelineQuarter)
+	interval := timelineQuarter
+	if layout.hourlyOvertime && hasOvertime {
+		interval = time.Hour
+	}
+	divisions := timelineCellColumns(scale, interval)
 	for _, state := range cells {
 		visibility.free = visibility.free || state == timelineFree
 		visibility.lunch = visibility.lunch || state == timelineLunch
 	}
-	selected := timelineSpan{}
-	if hasSelection {
-		// Match the bar's midpoint sampling. A sub-column interval gets a
-		// caret without changing occupancy, the ruler, or timeline height.
-		first, end := max(0, scale.column(selectedStart)), min(barWidth, scale.column(selectedEnd))
-		if first >= end {
-			midpoint := selectedStart.Add(selectedEnd.Sub(selectedStart) / 2)
-			first = min(barWidth-1, max(0, int(float64(midpoint.Sub(timelineStart))*float64(barWidth)/float64(timelineEnd.Sub(timelineStart)))))
-			end = first + 1
-		}
-		selected = timelineSpan{first: first, end: end}
-	}
-	plan := timelinePlan{scale: scale, cells: cells, divisions: divisions, selected: selected, framed: framed, visibility: visibility, ruler: timelineRuler(m.selectedDate, scale)}
-	if visibility.lunch && width >= 60 {
-		lunch := m.contextSettings.Lunch
-		start, _ := m.clockOnSelectedDay(lunch.Start)
-		end, _ := m.clockOnSelectedDay(lunch.End)
-		plan.lunchLabel = "Lunch " + lunch.Start + "–" + lunch.End
+	selected := timelineSelection(input.selected, analysis, scale)
+	visibility.selected = len(selected) > 0
+	plan := timelinePlan{scale: scale, cells: cells, divisions: divisions, selected: selected, framed: framed, visibility: visibility, ruler: timelineRuler(input.date, scale)}
+	if visibility.lunch && layout.width >= 60 {
+		start, end := input.hours.LunchStart, input.hours.LunchEnd
+		plan.lunchLabel = input.lunchLabel
 		position := scale.column(start.Add(end.Sub(start) / 2))
-		plan.lunchColumn = min(max(0, position-len([]rune(plan.lunchLabel))/2), max(0, barWidth-len([]rune(plan.lunchLabel))))
+		labelWidth := len([]rune(plan.lunchLabel))
+		plan.lunchColumn = min(max(0, position-labelWidth/2), max(0, barWidth-labelWidth))
 	}
 	return plan, true
+}
+
+func timelineSelection(record *worklogs.LocalWorklog, day worklogs.DayIntervals, scale timelineScale) []timelineSpan {
+	start, end, ok := selectedTimelineInterval(record, scale.start, scale.end)
+	if !ok {
+		return nil
+	}
+	var selected []timelineSpan
+	for _, portion := range day.Clip(start, end) {
+		first, end := max(0, scale.column(portion.Start)), min(scale.width, scale.column(portion.End))
+		if first >= end {
+			// A caret marks the clipped interval even when the bar samples
+			// a neighboring date in the same column.
+			midpoint := portion.Start.Add(portion.End.Sub(portion.Start) / 2)
+			relative := float64(midpoint.Sub(scale.start)) / float64(scale.end.Sub(scale.start))
+			first = min(scale.width-1, max(0, int(relative*float64(scale.width))))
+			end = first + 1
+		}
+		if previous := len(selected) - 1; previous >= 0 && selected[previous].end > first {
+			selected[previous].end = max(selected[previous].end, end)
+		} else {
+			selected = append(selected, timelineSpan{first: first, end: end})
+		}
+	}
+	return selected
 }
 
 const timelineQuarter = 15 * time.Minute
@@ -192,9 +225,17 @@ func appendTimelineRecords(persisted, preview []worklogs.LocalWorklog) []worklog
 	return append(records, preview...)
 }
 
-func (m model) timelineWorklogs() []worklogs.LocalWorklog {
-	if m.dayContext.Date == m.selectedDate.Format("2006-01-02") && m.dayContext.TimelineWorklogs != nil {
-		return m.dayContext.TimelineWorklogs
+func selectedTimelineInterval(record *worklogs.LocalWorklog, timelineStart, timelineEnd time.Time) (time.Time, time.Time, bool) {
+	if record == nil {
+		return time.Time{}, time.Time{}, false
 	}
-	return m.worklogs
+	start := record.StartedAtUTC
+	end := start.Add(time.Duration(record.DurationSeconds) * time.Second)
+	if start.Before(timelineStart) {
+		start = timelineStart
+	}
+	if end.After(timelineEnd) {
+		end = timelineEnd
+	}
+	return start, end, start.Before(end)
 }

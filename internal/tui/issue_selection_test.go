@@ -426,8 +426,8 @@ func TestBulkEpicNewGroupRemovalFailureAndStaleRecovery(t *testing.T) {
 	m.deps.checkWritable = originalCheck
 	next, cmd = m.Update(actionKey("enter"))
 	m = next.(model)
-	next, _ = m.Update(cmd())
-	m = next.(model)
+	next, refresh := m.Update(cmd())
+	m = settleAssignment(t, next.(model), refresh)
 	items, _ = service.SearchIssues(t.Context(), "", "", "")
 	if items[0].Epic != "October sprint" || items[1].Epic != "October sprint" || items[2].Epic != "Document management" {
 		t.Fatal("retry changed wrong issues")
@@ -447,8 +447,8 @@ func TestBulkEpicNewGroupRemovalFailureAndStaleRecovery(t *testing.T) {
 	}
 	next, cmd = m.Update(actionKey("enter"))
 	m = next.(model)
-	next, _ = m.Update(cmd())
-	m = next.(model)
+	next, refresh = m.Update(cmd())
+	m = settleAssignment(t, next.(model), refresh)
 	items, _ = service.SearchIssues(t.Context(), "", "", "")
 	if items[0].Epic != "" || items[1].Epic != "October sprint" {
 		t.Fatal("explicit removal changed wrong issues")

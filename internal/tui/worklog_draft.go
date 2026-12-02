@@ -23,7 +23,6 @@ type worklogDraftState struct {
 	descriptionSuggestionGen int
 	formError                string
 	conflict                 *worklogs.ConflictDetail
-	reloadAfterForm          bool
 }
 
 type issueSuggestionsResultMsg struct {
@@ -56,6 +55,7 @@ type previewReadyMsg struct {
 type previewResultMsg struct {
 	generation int
 	records    []worklogs.LocalWorklog
+	day        *worklogs.PlacementDay
 	metadata   map[string]worklogs.IssueMetadata
 	err        error
 }
@@ -117,7 +117,11 @@ func (m model) updateWorklogDraftResult(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.form.previewLoading = false
+		if m.form.errorField == placementField {
+			m.formError = ""
+		}
 		m.form.previewRecords = nil
+		m.form.previewDay = msg.day
 		m.form.previewError = ""
 		m.form.previewConflict = ""
 		m.form.previewOvertimeAvailable = false
@@ -129,8 +133,7 @@ func (m model) updateWorklogDraftResult(message tea.Msg) (tea.Model, tea.Cmd) {
 					m.form.previewConflict = reason
 				}
 			} else {
-				m.form.previewOvertimeAvailable = overtimePlacementAvailable(msg.err)
-				m.form.previewError = automaticPlacementMessage(msg.err)
+				m.form.previewError, m.form.previewOvertimeAvailable = automaticPlacementFeedback(msg.err)
 			}
 		} else {
 			m.form.previewRecords = msg.records
@@ -494,6 +497,7 @@ func (m *model) invalidatePreview() {
 	m.formMetadataGen++
 	m.form.previewLoading = false
 	m.form.previewRecords = nil
+	m.form.previewDay = nil
 	m.form.previewError = ""
 	m.form.previewConflict = ""
 	m.form.previewOvertimeAvailable = false
@@ -520,14 +524,15 @@ func (m *model) schedulePreview() tea.Cmd {
 
 func (m model) previewCmd(generation int) tea.Cmd {
 	ws, ctx := m.workspace, m.form.ctx
-	input := m.form.addInput(m.selectedDate, ws.cfg.Location, "placement preview")
+	date := m.selectedDate
+	input := m.form.addInput(date, ws.cfg.Location, "placement preview")
 	return func() tea.Msg {
 		result, err := ws.worklogs.PreviewAdd(ctx, ws.cfg, input)
 		metadata, metadataErr := ws.worklogs.LookupIssueMetadata(ctx, []string{input.IssueKey})
 		if metadataErr != nil {
 			metadata = nil
 		}
-		return previewResultMsg{generation: generation, records: result.Records, metadata: metadata, err: err}
+		return previewResultMsg{generation: generation, records: result.Records, day: result.PlacementDay, metadata: metadata, err: err}
 	}
 }
 
@@ -586,21 +591,20 @@ func placementExpectations(records []worklogs.LocalWorklog) []worklogs.Placement
 	return expected
 }
 
-func overtimePlacementAvailable(err error) bool {
-	return strings.Contains(err.Error(), "use --overtime")
-}
-
-func automaticPlacementMessage(err error) string {
+func automaticPlacementFeedback(err error) (message string, laterStartAvailable bool) {
 	if field, message := validationFeedback(err); field == "duration" {
-		return message
+		return message, false
 	}
-	if overtimePlacementAvailable(err) {
-		return "No eligible placement is available; allowing later starts can succeed."
+	var validation worklogs.ValidationError
+	if errors.As(err, &validation) {
+		switch validation.PlacementAvailability {
+		case worklogs.PlacementAvailableWithLaterStart:
+			return "No eligible placement is available; allowing later starts can succeed.", true
+		case worklogs.PlacementUnavailable:
+			return "No free slot is available on the selected day.", false
+		}
 	}
-	if strings.Contains(err.Error(), "no free slot available") {
-		return "No free slot is available on the selected day."
-	}
-	return err.Error()
+	return err.Error(), false
 }
 
 func normalizeFormStart(value string) string {
@@ -643,7 +647,6 @@ func (m *model) updateWorklogStartSuggestion() {
 
 func (m *model) worklogDraftLedgerChanged() tea.Cmd {
 	var cmds []tea.Cmd
-	m.reloadAfterForm = true
 	cmds = append(cmds, m.descriptionSuggestionsCmd())
 	if m.issuePicker != nil {
 		cmds = append(cmds, m.loadIssuePickerPage(m.issuePicker.page, false))
@@ -678,6 +681,7 @@ type formState struct {
 	previewGeneration        int
 	previewLoading           bool
 	previewRecords           []worklogs.LocalWorklog
+	previewDay               *worklogs.PlacementDay
 	previewError             string
 	previewConflict          string
 	previewOvertimeAvailable bool
@@ -753,7 +757,6 @@ func (m *model) clearWorklogDraft() {
 		m.issuePicker = nil
 	}
 	m.formError = ""
-	m.reloadAfterForm = false
 	m.conflict = nil
 }
 

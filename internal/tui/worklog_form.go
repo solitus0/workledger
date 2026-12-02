@@ -186,6 +186,7 @@ func (m model) applyWorklogSaveResult(msg mutationResultMsg) (tea.Model, tea.Cmd
 		}
 		if errors.Is(msg.err, worklogs.ErrPlacementChanged) {
 			m.formError = "availability changed; review the updated placement"
+			m.form.errorField = placementField
 			m.setNotice(noticeError, m.formError)
 			return m, m.schedulePreview()
 		}
@@ -193,6 +194,7 @@ func (m model) applyWorklogSaveResult(msg mutationResultMsg) (tea.Model, tea.Cmd
 		if errors.As(msg.err, &validation) && validation.Conflict != nil {
 			if m.form.automaticPlacement() {
 				m.formError = "availability changed; recalculating placement"
+				m.form.errorField = placementField
 				return m, m.schedulePreview()
 			}
 			m.conflict = validation.Conflict
@@ -219,5 +221,5 @@ func (m model) applyWorklogSaveResult(msg mutationResultMsg) (tea.Model, tea.Cmd
 			m.setNotice(noticeSuccess, fmt.Sprintf("added %d worklogs", len(msg.records)))
 		}
 	}
-	return m, m.consumeTrackerCmd(refreshForMutation(msg.kind) | msg.refresh)
+	return m, m.refreshCmd(refreshForMutation(msg.kind) | msg.refresh)
 }

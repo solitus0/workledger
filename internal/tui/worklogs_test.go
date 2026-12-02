@@ -18,14 +18,14 @@ func TestWorklogGenerationAndDateProtectAgainstLateResults(t *testing.T) {
 	m.width, m.height = 120, 32
 	m.worklogGen = 7
 	m.worklogs = testRows()
-	late := worklogResultMsg{generation: 6, date: m.selectedDate, items: []worklogs.LocalWorklog{{ID: "late"}}}
+	late := loadedWorklogRows(6, m.selectedDate, []worklogs.LocalWorklog{{ID: "late"}})
 	next, _ := m.Update(late)
 	m = next.(model)
 	if m.worklogs[0].ID != "row-1" {
 		t.Fatalf("late generation overwrote worklogs: %#v", m.worklogs)
 	}
 
-	wrongDate := worklogResultMsg{generation: 7, date: m.selectedDate.AddDate(0, 0, -1), items: []worklogs.LocalWorklog{{ID: "wrong-date"}}}
+	wrongDate := loadedWorklogRows(7, m.selectedDate.AddDate(0, 0, -1), []worklogs.LocalWorklog{{ID: "wrong-date"}})
 	next, _ = m.Update(wrongDate)
 	m = next.(model)
 	if m.worklogs[0].ID != "row-1" {
@@ -119,7 +119,10 @@ func TestWorklogLoadFetchesSelectedMondayThroughSundayOnce(t *testing.T) {
 	if input.From != "2026-05-18" || input.To != "2026-05-24" {
 		t.Fatalf("context window = %s..%s", input.From, input.To)
 	}
-	if len(result.items) != 1 || result.items[0].ID != "thu" || len(result.contextDays) != 7 {
+	m.worklogGen = result.generation
+	next, _ := m.Update(result)
+	m = next.(model)
+	if len(m.worklogs) != 1 || m.worklogs[0].ID != "thu" || len(m.contextDays) != 7 {
 		t.Fatalf("selected week result = %#v", result)
 	}
 }

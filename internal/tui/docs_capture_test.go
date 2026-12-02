@@ -204,6 +204,21 @@ func TestDocumentationCapture(t *testing.T) {
 		m.activeTab = statusTab
 		m.statusErr = "Local storage check failed. Check permissions, then refresh diagnostics."
 	})
+	start, lunch, quota := "09:30", "13:00-13:45", 6*3600+30*60
+	if _, err := service.SetDaySchedule(ctx, cfg, fixture.Date, worklogs.DaySchedulePatch{
+		DayStart:     worklogs.ScheduleField[string]{Changed: true, Value: &start},
+		Lunch:        worklogs.ScheduleField[string]{Changed: true, Value: &lunch},
+		QuotaSeconds: worklogs.ScheduleField[int]{Changed: true, Value: &quota},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ws.schedules = service
+	capture("day-schedule-minimum", 100, 28, func(m *model) {
+		next, cmd := m.Update(textKey("s"))
+		*m = next.(model)
+		next, _ = m.Update(cmd())
+		*m = next.(model)
+	})
 }
 
 func preparePlacementCapture(t *testing.T, m *model, service *worklogs.Service) {
@@ -212,11 +227,10 @@ func preparePlacementCapture(t *testing.T, m *model, service *worklogs.Service) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.form.previewRecords = result.Records
-	m.form.previewLoading = false
 	metadata, err := service.LookupIssueMetadata(m.ctx, []string{"APP-214"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.issueMetadata = metadata
+	next, _ := m.Update(previewResultMsg{generation: m.form.previewGeneration, records: result.Records, day: result.PlacementDay, metadata: metadata})
+	*m = next.(model)
 }

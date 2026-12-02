@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/solitus0/workledger/internal/config"
 	"github.com/solitus0/workledger/internal/worklogs"
 )
 
@@ -41,13 +42,10 @@ func (m model) renderWorklogWorkspace(width, height int) string {
 	if label := m.worklogSelectionLabel(); label != "" {
 		lines = append(lines, m.paint(label, m.colors.Focus))
 	}
-	timeline := m.renderDayTimelineWidth(nil, m.selectedWorklogID(), contentWidth)
-	if height < 24 {
-		timeline = m.renderCompactTimelineWidth(nil, m.selectedWorklogID(), contentWidth)
-	}
-	lines = append(lines, strings.Split(timeline, "\n")...)
+	timeline := m.renderTimeline(m.selectedDayTimeline(nil, m.selectedWorklogID()), contentWidth, height < 24, false)
+	lines = append(lines, strings.Split(timeline.bar, "\n")...)
 	if height >= 24 {
-		lines = append(lines, "", m.renderTimelineLegend(nil, m.selectedWorklogID()))
+		lines = append(lines, "", timeline.legend)
 	}
 	lines = append(lines, m.rule(contentWidth))
 	chrome := m.pane(strings.Join(lines, "\n"), width, len(lines))
@@ -89,6 +87,10 @@ func (m model) renderWorklogWorkspace(width, height int) string {
 
 func (m model) renderDayQuota() string {
 	booked, quota := m.dayBookedSeconds(), m.dailyQuotaSeconds()
+	if m.form != nil && m.form.previewDay != nil {
+		booked = m.form.previewDay.BookedSeconds
+		quota = m.form.previewDay.Settings.DailyMinimumQuotaSeconds
+	}
 	label := m.paint(formatEstimateDuration(int64(booked)), m.colors.Information) + " logged / " + formatEstimateDuration(int64(quota)) + " target"
 	switch remaining := quota - booked; {
 	case remaining > 0:
@@ -106,6 +108,10 @@ func (m model) worklogTableHeader(width int) string {
 
 func (m model) renderAvailableWindows(width, height int) string {
 	lines := []string{m.rule(width)}
+	if issue := m.dayContext.ScheduleIssue; issue != nil {
+		return strings.Join(append(lines, m.paintBold("Available windows", m.colors.Secondary),
+			m.paint(truncate(issue.Message, width), m.colors.Destructive)), "\n")
+	}
 	slots := m.dayContext.FreeSlots
 	if m.dayContext.Date == "" {
 		return strings.Join(append(lines, m.paintBold("Available windows", m.colors.Secondary), m.muted("Availability loading…")), "\n")
@@ -119,7 +125,7 @@ func (m model) renderAvailableWindows(width, height int) string {
 		summary = "0m free · No available windows"
 	}
 	lines = append(lines, m.paintBold(truncate(summary, width), m.colors.Secondary))
-	lunch := m.contextSettings.Lunch
+	lunch := m.dayContext.Settings.Lunch
 	lunchRows := 0
 	if lunch != nil && height >= 4 {
 		lunchRows = 1
@@ -152,6 +158,8 @@ func (m model) renderAvailableWindows(width, height int) string {
 	}
 	if lunchRows > 0 {
 		lines = append(lines, m.muted("Lunch "+lunch.Start+"–"+lunch.End+" excluded"))
+	} else if m.dayContext.Settings.LunchOmitted && len(lines) < height {
+		lines = append(lines, m.muted(truncate("Inherited lunch falls outside the workday", width)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -220,11 +228,8 @@ func (m model) worklogInspectorEffort(issueKey string, width int) []string {
 
 func (m model) renderWorklogFormWorkspace(width, height int) string {
 	contentWidth := width - 2
-	timeline := m.renderDayTimelineWidth(m.form.previewRecords, "", contentWidth)
-	if height < 30 {
-		timeline = m.renderCompactTimelineWidth(m.form.previewRecords, "", contentWidth)
-	}
-	lines := []string{m.renderDayQuota(), "", timeline, "", m.renderTimelineLegend(m.form.previewRecords, ""), m.rule(contentWidth)}
+	timeline := m.renderTimeline(m.selectedDayTimeline(m.form.previewRecords, ""), contentWidth, height < 30, false)
+	lines := []string{m.renderDayQuota(), "", timeline.bar, "", timeline.legend, m.rule(contentWidth)}
 	chromeHeight := lipgloss.Height(strings.Join(lines, "\n"))
 	_, detailWidth := inspectorWidths(width)
 	return lipgloss.JoinVertical(lipgloss.Left, m.pane(strings.Join(lines, "\n"), width, chromeHeight),
@@ -272,13 +277,12 @@ func (m model) renderPlacementInspector(width, height int) string {
 	if m.form.previewConflict != "" {
 		lines = append(lines, "", m.paint(m.form.previewConflict, m.colors.Destructive))
 	} else if !m.form.overtime {
-		_, endText := m.workdayBounds()
-		boundary, err := m.clockOnSelectedDay(endText)
-		if err == nil {
+		schedule := m.placementSchedule()
+		if !schedule.Hours.End.IsZero() {
 			for _, record := range m.form.previewRecords {
-				if record.StartedAtUTC.Before(boundary) && record.StartedAtUTC.Add(time.Duration(record.DurationSeconds)*time.Second).After(boundary) {
+				if record.StartedAtUTC.Before(schedule.Hours.End) && record.StartedAtUTC.Add(time.Duration(record.DurationSeconds)*time.Second).After(schedule.Hours.End) {
 					lines = append(lines, "")
-					lines = append(lines, wrapIssueDescription("Starts before "+endText+"; may finish later.", width)...)
+					lines = append(lines, wrapIssueDescription("Starts before "+schedule.Settings.DayEnd+"; may finish later.", width)...)
 					break
 				}
 			}
@@ -288,13 +292,13 @@ func (m model) renderPlacementInspector(width, height int) string {
 }
 
 func (m model) renderWeekWorkspace(width, height int) string {
-	weekStart, weekEnd := weekBounds(m.selectedDate)
+	weekStart, weekEnd := m.worklogBounds(m.selectedDate)
 	heading := fmt.Sprintf("Week · %s–%s · %s logged", weekStart.Format("2006-01-02"), weekEnd.Format("2006-01-02"), formatDuration(m.contextSummary.BookedSeconds))
 	chrome := m.pane(heading+"\n"+m.renderWorklogViewSelector()+"\n", width, 3)
 	listWidth, detailWidth := inspectorWidths(width)
 	lines := []string{m.muted("  DAY DATE       Booked Logs Delta    !")}
 	for _, day := range m.contextDays {
-		date, err := time.ParseInLocation("2006-01-02", day.Date, m.workspace.cfg.Location)
+		date, err := time.Parse(time.DateOnly, day.Date)
 		if err != nil {
 			continue
 		}
@@ -304,8 +308,8 @@ func (m model) renderWeekWorkspace(width, height int) string {
 			prefix = "> "
 		}
 		delta := "—"
-		if isWeekday(date) {
-			delta = formatDelta(day.BookedSeconds - m.dailyQuotaSeconds())
+		if dayHasQuota(date, day) {
+			delta = formatDelta(day.BookedSeconds - m.quotaForDay(day))
 		}
 		row := fmt.Sprintf("%s%-3s %-10s %-6s %4d %-8s %d", prefix, date.Format("Mon"), day.Date, formatEstimateDuration(int64(day.BookedSeconds)), len(day.Worklogs), delta, len(day.Collisions))
 		lines = append(lines, m.selectedRow(row, listWidth-2, selected))
@@ -324,17 +328,10 @@ func (m model) renderWorklogViewSelector() string {
 }
 
 func (m model) renderWeekDayDetail(width, height int) string {
-	timeline := m.muted("Workday unavailable")
-	if plan, ok := m.buildTimelinePlan(nil, "", width); ok {
-		// The hourly exception belongs only to this weekly day preview.
-		// Forms opened from Week continue using the normal quarter-hour grid.
-		if plan.visibility.overtime {
-			plan.divisions = timelineCellColumns(plan.scale, time.Hour)
-		}
-		timeline = m.renderTimelinePlan(plan, width)
-	}
-	lines := []string{m.selectedDate.Format("Monday, 2006-01-02"), "", timeline, ""}
-	lines = append(lines, wrapIssueDescription(m.renderTimelineLegendWidth(nil, "", width), width)...)
+	// Only Week browsing uses the hourly grid for overtime.
+	timeline := m.renderTimeline(m.selectedDayTimeline(nil, ""), width, false, true)
+	lines := []string{m.selectedDate.Format("Monday, 2006-01-02"), "", timeline.bar, ""}
+	lines = append(lines, wrapIssueDescription(timeline.legend, width)...)
 	lines = append(lines, m.renderAvailableWindows(width, max(4, height-len(lines))))
 	return strings.Join(lines, "\n")
 }
@@ -359,7 +356,10 @@ func formatDelta(seconds int) string {
 		sign = "-"
 		seconds = -seconds
 	}
-	return sign + formatDuration(seconds)
+	if seconds%60 == 0 {
+		return sign + formatDuration(seconds)
+	}
+	return sign + formatEstimateDuration(int64(seconds))
 }
 
 func (m model) worklogRows(width, height int) []string {
@@ -490,7 +490,7 @@ func (m model) renderForm(height int) string {
 			if m.form.noLunch {
 				lunch = "[x]"
 			}
-			_, dayEnd := m.workdayBounds()
+			dayEnd := m.placementSchedule().Settings.DayEnd
 			if height > len(lines)+options {
 				lines = append(lines, "")
 			}
@@ -584,10 +584,10 @@ func (m model) renderDayBalance() string {
 	booked := m.dayBookedSeconds()
 	remaining := m.dailyQuotaSeconds() - booked
 	if remaining > 0 {
-		return fmt.Sprintf("%s logged · %s remaining", formatDuration(booked), formatDuration(remaining))
+		return fmt.Sprintf("%s logged · %s remaining", formatDuration(booked), formatEstimateDuration(int64(remaining)))
 	}
 	if remaining < 0 {
-		return fmt.Sprintf("%s logged · %s over target", formatDuration(booked), formatDuration(-remaining))
+		return fmt.Sprintf("%s logged · %s over target", formatDuration(booked), formatEstimateDuration(int64(-remaining)))
 	}
 	return fmt.Sprintf("%s logged · target met", formatDuration(booked))
 }
@@ -598,9 +598,9 @@ func (m model) renderStyledDayBalance() string {
 	logged := m.paint(formatDuration(booked)+" logged", m.colors.Information)
 	switch {
 	case remaining > 0:
-		return logged + " · " + m.paint(formatDuration(remaining)+" remaining", m.colors.Warning)
+		return logged + " · " + m.paint(formatEstimateDuration(int64(remaining))+" remaining", m.colors.Warning)
 	case remaining < 0:
-		return logged + " · " + m.paint(formatDuration(-remaining)+" over target", m.colors.Warning)
+		return logged + " · " + m.paint(formatEstimateDuration(int64(-remaining))+" over target", m.colors.Warning)
 	default:
 		return logged + " · " + m.paint("target met", m.colors.Success)
 	}
@@ -613,15 +613,19 @@ func (m model) renderProjectedDayBalance() string {
 	if len(m.form.previewRecords) == 0 {
 		return m.muted("No projected change")
 	}
-	day := beginningOfDay(m.selectedDate, m.workspace.cfg.Location)
-	projected := m.dayBookedSeconds() + worklogs.AnalyzeDayIntervals(day, m.form.previewRecords).BookedSeconds()
-	remaining := m.dailyQuotaSeconds() - projected
+	schedule := m.placementSchedule()
+	booked := m.dayBookedSeconds()
+	if m.form.previewDay != nil {
+		booked = m.form.previewDay.BookedSeconds
+	}
+	projected := booked + worklogs.AnalyzeDayIntervals(schedule.LocalDate, m.form.previewRecords).BookedSeconds()
+	remaining := schedule.Settings.DailyMinimumQuotaSeconds - projected
 	result := formatDuration(projected) + " total"
 	if remaining > 0 {
-		return m.muted(result + " · " + formatDuration(remaining) + " below daily target")
+		return m.muted(result + " · " + formatEstimateDuration(int64(remaining)) + " below daily target")
 	}
 	if remaining < 0 {
-		return m.paint(result+" · "+formatDuration(-remaining)+" over daily target", m.colors.Warning)
+		return m.paint(result+" · "+formatEstimateDuration(int64(-remaining))+" over daily target", m.colors.Warning)
 	}
 	return m.paint(result+" · daily target met", m.colors.Proposed)
 }
@@ -664,13 +668,21 @@ func (m model) dayBookedSeconds() int {
 }
 
 func (m model) dailyQuotaSeconds() int {
-	if m.contextSettings.DailyMinimumQuotaSeconds > 0 {
-		return m.contextSettings.DailyMinimumQuotaSeconds
+	return m.quotaForDay(m.dayContext)
+}
+
+func (m model) quotaForDay(day worklogs.ContextDay) int {
+	if !day.LocalDate.IsZero() {
+		return day.Settings.DailyMinimumQuotaSeconds
 	}
+	return m.defaultDailyQuotaSeconds()
+}
+
+func (m model) defaultDailyQuotaSeconds() int {
 	if m.workspace.cfg.DailyMinimumQuotaSeconds > 0 {
 		return m.workspace.cfg.DailyMinimumQuotaSeconds
 	}
-	return 8 * 60 * 60
+	return config.DefaultDailyMinimumQuota
 }
 
 func (m model) formContentWidth() int {

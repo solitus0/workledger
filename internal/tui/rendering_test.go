@@ -172,7 +172,7 @@ func TestAutomaticPlacementShortcutsToggleOptionsAndRecalculate(t *testing.T) {
 	}}
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 140, 38
-	m.contextSettings.Lunch = &worklogs.ContextLunch{Start: "12:00", End: "12:45"}
+	m.setTestDayLunch(&worklogs.ContextLunch{Start: "12:00", End: "12:45"})
 	m.openAddForm()
 	m.form.inputs[issueInput].SetValue("WL-1234")
 	m.form.inputs[durationInput].SetValue("1h")
@@ -454,10 +454,10 @@ func TestDayTimelineExtendsAndMarksOvertime(t *testing.T) {
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 140, 38
 	m.selectedDate = time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 28800,
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-	}
+	})
 	m.worklogs = []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(8 * time.Hour), DurationSeconds: 4 * 3600}}
 	m.openAddForm()
 	m.form.previewRecords = []worklogs.LocalWorklog{{
@@ -504,7 +504,7 @@ func TestDayTimelineDoesNotMarkPreviewEndingAtDayEndAsOvertime(t *testing.T) {
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 140, 38
 	m.selectedDate = time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 	m.openAddForm()
 	m.form.previewRecords = []worklogs.LocalWorklog{{
 		IssueKey: "WL-200", StartedAtUTC: time.Date(2026, 5, 21, 16, 0, 0, 0, time.UTC), DurationSeconds: 3600,
@@ -522,11 +522,12 @@ func TestTimelineLegendShowsOnlyRenderedAvailability(t *testing.T) {
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 140, 38
 	m.selectedDate = time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00",
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"},
-	}
-	m.dayContext = worklogs.ContextDay{Date: "2026-05-21", FreeSlots: []worklogs.ContextFreeSlot{}}
+	})
+	m.dayContext.Date = "2026-05-21"
+	m.dayContext.FreeSlots = []worklogs.ContextFreeSlot{}
 	m.worklogs = []worklogs.LocalWorklog{
 		{StartedAtUTC: time.Date(2026, 5, 21, 8, 0, 0, 0, time.UTC), DurationSeconds: 4 * 3600},
 		{StartedAtUTC: time.Date(2026, 5, 21, 13, 0, 0, 0, time.UTC), DurationSeconds: 4 * 3600},
@@ -563,10 +564,10 @@ func TestDayTimelinePersistedWorklogTakesPrecedenceOverLunch(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(context.Background(), deps, ws, nil)
 	m.selectedDate = time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00",
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"},
-	}
+	})
 	m.worklogs = []worklogs.LocalWorklog{{
 		ID: "selected", IssueKey: "WL-100", StartedAtUTC: time.Date(2026, 5, 21, 11, 0, 0, 0, time.UTC), DurationSeconds: 3 * 3600,
 	}}
@@ -610,10 +611,10 @@ func TestWeekDayTimelineShowsPersistedLunchOverlapAsBooked(t *testing.T) {
 	m.width, m.height = 140, 38
 	m.worklogView = weekWorklogView
 	m.selectedDate = time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00",
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"},
-	}
+	})
 	m.worklogs = []worklogs.LocalWorklog{{
 		IssueKey: "WL-100", StartedAtUTC: time.Date(2026, 5, 21, 11, 0, 0, 0, time.UTC), DurationSeconds: 3 * 3600,
 	}}
@@ -629,10 +630,10 @@ func TestDayTimelineKeepsLunchVisibleAtPersistedWorklogBoundaries(t *testing.T) 
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 140, 38
 	m.selectedDate = time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00",
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"},
-	}
+	})
 
 	for _, test := range []struct {
 		name     string
@@ -660,7 +661,7 @@ func TestDayTimelineShowsBookedTimeBeforeWorkdayStartAsRegularBelowQuota(t *test
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 140, 38
 	m.selectedDate = time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 	m.worklogs = []worklogs.LocalWorklog{{
 		IssueKey: "WL-200", StartedAtUTC: time.Date(2026, 5, 21, 7, 0, 0, 0, time.UTC), DurationSeconds: 2 * 3600,
 	}}
@@ -685,14 +686,15 @@ func TestDayTimelineLeavesGapBetweenEarlyWorklogAndWorkdayFree(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(t.Context(), deps, ws, nil)
 	m.width, m.height = 700, 38
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00",
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"},
-	}
+	})
 	record := worklogs.LocalWorklog{ID: "early", StartedAtUTC: m.selectedDate.Add(6 * time.Hour), DurationSeconds: 45 * 60}
 	m.worklogs = []worklogs.LocalWorklog{record}
 	m.dayContext = worklogs.ContextDay{
 		Date: m.selectedDate.Format("2006-01-02"), Worklogs: m.worklogs, TimelineWorklogs: m.worklogs, BookedSeconds: record.DurationSeconds,
+		ResolvedDaySchedule: m.dayContext.ResolvedDaySchedule,
 		FreeSlots: []worklogs.ContextFreeSlot{
 			{Start: m.selectedDate.Add(8 * time.Hour), End: m.selectedDate.Add(12 * time.Hour), DurationSeconds: 4 * 3600},
 			{Start: m.selectedDate.Add(13 * time.Hour), End: m.selectedDate.Add(17 * time.Hour), DurationSeconds: 4 * 3600},
@@ -773,7 +775,7 @@ func TestTimelineQuarterCellsPreserveBookedDurationDuringSelection(t *testing.T)
 			ws, deps := testWorkspace(t)
 			m := newModel(context.Background(), deps, ws, nil)
 			m.width, m.height = width, minimumHeight
-			m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+			m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 			m.worklogs = []worklogs.LocalWorklog{{ID: "selected", StartedAtUTC: m.selectedDate.Add(9 * time.Hour), DurationSeconds: minutes * 60}}
 			ruler, upper, band, lower := timelineParts(t, m.renderDayTimeline(nil, "selected"))
 			quarters := strings.FieldsFunc(band, func(r rune) bool { return r != '█' })
@@ -794,9 +796,9 @@ func TestTimelineQuarterCellsShareEqualWidthsAcrossStates(t *testing.T) {
 			deps.noColor = noColor
 			m := newModel(context.Background(), deps, ws, nil)
 			m.width, m.height = 180, 36
-			m.contextSettings = worklogs.ContextSettings{
+			m.setTestDaySettings(worklogs.ContextSettings{
 				DayStart: "08:00", DayEnd: "17:00", Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-			}
+			})
 			m.worklogs = []worklogs.LocalWorklog{
 				{ID: "booked", StartedAtUTC: m.selectedDate.Add(8 * time.Hour), DurationSeconds: 3600},
 				{ID: "selected", StartedAtUTC: m.selectedDate.Add(9 * time.Hour), DurationSeconds: 3600},
@@ -852,7 +854,7 @@ func TestTimelineQuarterDividersKeepTheSegmentFill(t *testing.T) {
 			if light {
 				m.colors = deps.theme.Light
 			}
-			m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+			m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 			m.worklogs = []worklogs.LocalWorklog{{ID: "booked", StartedAtUTC: m.selectedDate.Add(9 * time.Hour), DurationSeconds: 90 * 60}}
 			id := ""
 			if selected {
@@ -888,7 +890,7 @@ func TestTimelineOutlinedCellsShareFilledCellBounds(t *testing.T) {
 		deps.noColor = noColor
 		m := newModel(context.Background(), deps, ws, nil)
 		m.width, m.height = minimumWidth, minimumHeight
-		m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+		m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 		m.worklogs = []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(9 * time.Hour), DurationSeconds: 3600}}
 		// The first eight columns cover free time from 08:00 to 09:00.
 		_, upper, band, lower := timelineParts(t, m.renderDayTimelineWidth(nil, "", 76))
@@ -906,7 +908,7 @@ func TestTimelineQuarterGridDoesNotAddATinyCellAtBookingBoundary(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = minimumWidth, minimumHeight
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 	m.worklogs = []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(14 * time.Hour), DurationSeconds: 90 * 60}}
 	// The booking edge and shared 15:30 rule occupy the same column,
 	// without creating an extra short free cell.
@@ -920,9 +922,9 @@ func TestTimelineQuarterCellsPreserveStatePatterns(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = minimumWidth, minimumHeight
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00", Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-	}
+	})
 	m.worklogs = []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(8 * time.Hour), DurationSeconds: 3600}}
 	preview := []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(10 * time.Hour), DurationSeconds: 3600}}
 	// The 72-column bar has two terminal columns per local quarter hour.
@@ -954,7 +956,7 @@ func TestTimelineQuarterCellsPreservePartialIntervals(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 120, 36
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 	start := m.selectedDate.Add(8*time.Hour + 5*time.Minute)
 	m.worklogs = []worklogs.LocalWorklog{{ID: "partial", StartedAtUTC: start, DurationSeconds: 20 * 60}}
 	// At five minutes per terminal column, 08:05–08:25 occupies columns 1–4.
@@ -1013,10 +1015,10 @@ func TestTimelineLunchQuarterCellsUseTheFullGridWidth(t *testing.T) {
 			deps.noColor = noColor
 			m := newModel(context.Background(), deps, ws, nil)
 			m.width, m.height = minimumWidth, minimumHeight
-			m.contextSettings = worklogs.ContextSettings{
+			m.setTestDaySettings(worklogs.ContextSettings{
 				DayStart: "08:00", DayEnd: "17:00",
 				Lunch: &worklogs.ContextLunch{Start: "12:00", End: fmt.Sprintf("12:%02d", minutes)},
-			}
+			})
 			_, _, band, _ := timelineParts(t, m.renderDayTimelineWidth(nil, "", 76))
 			cells := []rune(band)
 			end := 32 + 2*(minutes/15)
@@ -1033,9 +1035,9 @@ func TestTimelineLunchEndUsesFullHeightHatchingOnAnOvertimeAxis(t *testing.T) {
 		deps.noColor = noColor
 		m := newModel(context.Background(), deps, ws, nil)
 		m.width, m.height, m.worklogView = 260, 36, weekWorklogView
-		m.contextSettings = worklogs.ContextSettings{
+		m.setTestDaySettings(worklogs.ContextSettings{
 			DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 4 * 3600, Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-		}
+		})
 		m.worklogs = []worklogs.LocalWorklog{
 			{StartedAtUTC: m.selectedDate.Add(7 * time.Hour), DurationSeconds: 3600},
 			{StartedAtUTC: m.selectedDate.Add(13 * time.Hour), DurationSeconds: 4 * 3600},
@@ -1057,9 +1059,9 @@ func TestTimelineLunchEnclosurePreservesASingleAdjacentBooking(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 260, 36
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600, Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-	}
+	})
 	m.worklogs = []worklogs.LocalWorklog{
 		{StartedAtUTC: m.selectedDate.Add(7 * time.Hour), DurationSeconds: 3600},
 		{StartedAtUTC: m.selectedDate.Add(12*time.Hour + 45*time.Minute), DurationSeconds: 15 * 60},
@@ -1083,7 +1085,7 @@ func TestTimelineOvertimeUsesFilledQuarterRules(t *testing.T) {
 			if light {
 				m.colors = deps.theme.Light
 			}
-			m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+			m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 			records := []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(7 * time.Hour), DurationSeconds: 10 * 3600}}
 			var previews []worklogs.LocalWorklog
 			if preview {
@@ -1122,9 +1124,9 @@ func TestTimelinePartialLunchKeepsItsPattern(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = minimumWidth, minimumHeight
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00", Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-	}
+	})
 	m.worklogs = []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(12 * time.Hour), DurationSeconds: 35 * 60}}
 	_, _, band, _ := timelineParts(t, m.renderDayTimelineWidth(nil, "", 76))
 	// The ten-minute lunch remainder has one sampled column. Sharing its
@@ -1141,10 +1143,10 @@ func TestTimelineStatesShareOneVisibleBand(t *testing.T) {
 			deps.noColor = noColor
 			m := newModel(context.Background(), deps, ws, nil)
 			m.width, m.height = width, minimumHeight
-			m.contextSettings = worklogs.ContextSettings{
+			m.setTestDaySettings(worklogs.ContextSettings{
 				DayStart: "08:00", DayEnd: "17:00",
 				Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-			}
+			})
 			m.worklogs = []worklogs.LocalWorklog{
 				{ID: "selected", StartedAtUTC: m.selectedDate.Add(8 * time.Hour), DurationSeconds: 3600},
 				{ID: "booked", StartedAtUTC: m.selectedDate.Add(9 * time.Hour), DurationSeconds: 3600},
@@ -1177,10 +1179,10 @@ func TestTimelineKeepsTinyLunchRunsPatternedAndEnclosed(t *testing.T) {
 		ws, deps := testWorkspace(t)
 		m := newModel(context.Background(), deps, ws, nil)
 		m.width, m.height = minimumWidth, minimumHeight
-		m.contextSettings = worklogs.ContextSettings{
+		m.setTestDaySettings(worklogs.ContextSettings{
 			DayStart: "08:00", DayEnd: "17:00",
 			Lunch: &worklogs.ContextLunch{Start: "12:00", End: m.selectedDate.Add(12*time.Hour + time.Duration(minutes)*time.Minute).Format("15:04")},
-		}
+		})
 		timeline, visibility := m.renderTimelineState(nil, "", 36)
 		_, upper, band, lower := timelineParts(t, timeline)
 		cells := []rune(band)
@@ -1205,10 +1207,10 @@ func TestWorklogListRendersPersistentCurrentTimeline(t *testing.T) {
 		{ID: "late", IssueKey: "WL-200", StartedAtUTC: m.selectedDate.Add(16*time.Hour + 30*time.Minute), DurationSeconds: 5 * 3600},
 	}
 	m.dayContext = worklogs.ContextDay{Date: "2026-05-21", BookedSeconds: 8 * 3600}
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 28800,
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-	}
+	})
 	rendered := m.render()
 	for _, expected := range []string{"Thu 21 May 2026", "8h logged / 8h target", "target met", "[Day]  Week", "08:00", "┌─┐/▼ selected", "21:30", "Lunch 12:00–12:45"} {
 		if !strings.Contains(rendered, expected) {
@@ -1244,7 +1246,7 @@ func TestSelectedTimelinePreservesScaleForShortAndLongWorklogs(t *testing.T) {
 		ws, deps := testWorkspace(t)
 		m := newModel(context.Background(), deps, ws, nil)
 		m.width, m.height = minimumWidth, minimumHeight
-		m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+		m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 		m.worklogs = []worklogs.LocalWorklog{{ID: "selected", StartedAtUTC: m.selectedDate.Add(10*time.Hour + 15*time.Minute), DurationSeconds: duration}}
 		beforeRuler, beforeUpper, beforeBar, beforeLower := timelineParts(t, m.renderDayTimeline(nil, ""))
 		ruler, upper, bar, lower := timelineParts(t, m.renderDayTimeline(nil, "selected"))
@@ -1262,7 +1264,7 @@ func TestDayTimelineSelectionStopsBeforeAdjacentWorklog(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 140, 38
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 	m.worklogs = []worklogs.LocalWorklog{
 		{ID: "selected", StartedAtUTC: m.selectedDate.Add(8 * time.Hour), DurationSeconds: 2*3600 + 15*60},
 		{ID: "adjacent", StartedAtUTC: m.selectedDate.Add(10*time.Hour + 15*time.Minute), DurationSeconds: 15 * 60},
@@ -1285,7 +1287,7 @@ func TestDayTimelineBracketsSelectionAndPreservesStateFill(t *testing.T) {
 				if light {
 					m.colors = deps.theme.Light
 				}
-				m.contextSettings = worklogs.ContextSettings{DayStart: "07:00", DayEnd: "17:00"}
+				m.setTestDaySettings(worklogs.ContextSettings{DayStart: "07:00", DayEnd: "17:00"})
 				// Select regular time, both states, or just overtime. Keep an
 				// adjacent booking to verify that the bracket stops at its edge.
 				m.worklogs = []worklogs.LocalWorklog{
@@ -1345,7 +1347,7 @@ func TestTimelineOvertimePreservesPlainRulerAndContinuousBandEdges(t *testing.T)
 					deps.noColor = noColor
 					m := newModel(context.Background(), deps, ws, nil)
 					m.width, m.height = width, minimumHeight
-					m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600}
+					m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600})
 					records := []worklogs.LocalWorklog{{ID: "crossing", StartedAtUTC: m.selectedDate.Add(7 * time.Hour), DurationSeconds: 2 * 3600}}
 					var previews []worklogs.LocalWorklog
 					selectedID := ""
@@ -1412,7 +1414,7 @@ func TestDayTimelineSelectionSpansRegularAndOvertimePortions(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(context.Background(), deps, ws, nil)
 	m.width, m.height = 140, 38
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600})
 	m.worklogs = []worklogs.LocalWorklog{{ID: "selected", StartedAtUTC: m.selectedDate.Add(16*time.Hour + 30*time.Minute), DurationSeconds: 2 * 3600}}
 	ruler, upper, bar, lower := timelineParts(t, m.renderDayTimeline(nil, "selected"))
 	beforeRuler, _, before, _ := timelineParts(t, m.renderDayTimeline(nil, ""))
@@ -1426,7 +1428,7 @@ func TestTimelineKeepsShortSelectedOvertimeVisible(t *testing.T) {
 		ws, deps := testWorkspace(t)
 		m := newModel(context.Background(), deps, ws, nil)
 		m.width, m.height = minimumWidth, minimumHeight
-		m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600}
+		m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600})
 		m.worklogs = []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate, DurationSeconds: 3600}, {ID: "short", StartedAtUTC: m.selectedDate.Add(offset), DurationSeconds: 1}}
 		ruler, _, bar, _ := timelineParts(t, m.renderDayTimeline(nil, "short"))
 		if !strings.Contains(timelineAnnotation(t, m.renderDayTimeline(nil, "short")), "▼") || strings.Contains(ruler, "│") {
@@ -1440,7 +1442,7 @@ func TestPlacementControlsRemainVisibleWithActivityRetainedAtMinimumSize(t *test
 		ws, deps := testWorkspace(t)
 		m := newModel(context.Background(), deps, ws, nil)
 		m.width, m.height, m.activityOpen = minimumWidth, minimumHeight, true
-		m.contextSettings.Lunch = &worklogs.ContextLunch{Start: "12:00", End: "12:45"}
+		m.setTestDayLunch(&worklogs.ContextLunch{Start: "12:00", End: "12:45"})
 		m.openAddForm()
 		m.form.placement = mode
 		m.formError = "Invalid duration"
@@ -1512,7 +1514,7 @@ func TestWeekTimelineKeepsEqualCellsWhenOvertimeExtendsTheDay(t *testing.T) {
 				ws, deps := testWorkspace(t)
 				m := newModel(context.Background(), deps, ws, nil)
 				m.width, m.height, m.worklogView = width, 36, weekWorklogView
-				m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+				m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 				m.worklogs = []worklogs.LocalWorklog{{
 					StartedAtUTC: m.selectedDate.Add(time.Duration(interval.start) * time.Hour), DurationSeconds: interval.minutes * 60,
 				}}
@@ -1548,10 +1550,10 @@ func TestWeekViewRendersOverviewAndSelectedDayAtMinimumViewport(t *testing.T) {
 	m.worklogView = weekWorklogView
 	m.contextDays = testWeekDays()
 	m.contextSummary = worklogs.ContextSummary{BookedSeconds: 32*3600 + 30*60, WorklogCount: 5, CollisionCount: 1}
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 28800,
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-	}
+	})
 	m.selectContextDate(m.selectedDate)
 	m.worklogs = []worklogs.LocalWorklog{{
 		ID: "early", IssueKey: "WL-1234", StartedAtUTC: time.Date(2026, 5, 21, 7, 0, 0, 0, time.UTC), DurationSeconds: 2 * 3600,
@@ -1622,10 +1624,10 @@ func TestViewUsesSemanticColorWhenEnabled(t *testing.T) {
 	m.width, m.height = 120, 32
 	m.statusLoading = false
 	m.statusItems = []status.Item{{Status: "ok"}}
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00",
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"},
-	}
+	})
 	rail := m.renderRail(28)
 	for _, expected := range []string{
 		m.paintBold("2 Worklogs", m.colors.Focus),
@@ -1680,7 +1682,7 @@ func TestViewUsesSemanticColorWhenEnabled(t *testing.T) {
 	if legend = m.renderTimelineLegend(m.form.previewRecords, ""); !strings.Contains(legend, m.paint("░", m.colors.Proposed)) || !strings.Contains(legend, "proposed") {
 		t.Fatalf("preview legend missing new-work swatch: %q", legend)
 	}
-	m.contextSettings.DailyMinimumQuotaSeconds = 3600
+	m.dayContext.Settings.DailyMinimumQuotaSeconds = 3600
 	m.form.previewRecords = []worklogs.LocalWorklog{{
 		StartedAtUTC: time.Date(2026, 5, 21, 16, 0, 0, 0, time.UTC), DurationSeconds: 2 * 3600,
 	}}
@@ -1792,10 +1794,10 @@ func TestRenderAutomaticAddState(t *testing.T) {
 	}}
 	m.selectedDate = time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)
 	m.dayContext = worklogs.ContextDay{Date: "2026-05-21", BookedSeconds: 5400}
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 28800,
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-	}
+	})
 	m.openAddForm()
 	m.form.inputs[issueInput].SetValue("APPS-992")
 	m.form.inputs[durationInput].SetValue("1h30m")

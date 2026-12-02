@@ -540,7 +540,7 @@ func (m model) handleIssueMutationResult(msg issueMutationResultMsg) (tea.Model,
 	m.issueFormError = ""
 	m.issueSelectKey = msg.issueKey
 	m.setNotice(noticeSuccess, "saved issue "+msg.issueKey)
-	return m, m.consumeTrackerCmd(refreshIssues | refreshWorklogs)
+	return m, m.refreshCmd(refreshIssues | refreshWorklogs)
 }
 
 func (m *model) issueValidation(err error) {

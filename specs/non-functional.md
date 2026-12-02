@@ -59,7 +59,7 @@ Placement rule:
 - [ ] NFR-026: Additive storage shall define an index on `saved_plan_items(target_adapter_family, target_adapter_instance, target_issue)`.
 - [ ] NFR-027: Additive storage shall define an index on `saved_plan_items(delivery_key)`.
 - [ ] NFR-028: Additive storage shall define an index on `delivery_attempts(plan_item_id, created_at)`.
-- [ ] NFR-028a: SQLite domain-change tracking shall advance when saved plans, saved plan items, or delivery attempts change so an open TUI can refresh plan state created or executed by another process.
+- [ ] NFR-028a: SQLite domain-change tracking shall advance when saved plans, saved plan items, or delivery attempts change so an open TUI can refresh plan state created or executed by another process. A change detected during a pending review shall refresh the requested plan before displaying its details.
 - [ ] NFR-029: Additive storage shall define an index on `delivery_attempts(attempt_state, created_at)`.
 - [ ] NFR-030: SQLite shall define query-shape indexes for worklog interval ends, issue recency, issue-scoped description recency, preset recency, ordered saved-plan items and findings, and delivery attempts by plan.
 - [ ] NFR-030a: Date-window totals, context, automatic-placement, and candidate-based add, update, apply, or restore conflict reads shall query only worklogs whose intervals can overlap the requested or candidate window rather than loading the full active ledger.
@@ -766,7 +766,7 @@ Placement rule:
 - [ ] NFR-567: Activity persistence shall be owned by an `internal/activity` service with consumer-facing operations that accept `context.Context`.
 - [ ] NFR-568: Activity logging failures shall never replace or modify the result of the operation being observed.
 - [ ] NFR-569: Activity error persistence shall use fixed sanitized codes and messages rather than arbitrary raw errors.
-- [ ] NFR-570: TUI domain change detection shall advance only for worklog, trash, preset, issue, and issue-cache commits; activity-only commits shall refresh activity without marking drafts stale or recalculating availability.
+- [ ] NFR-570: Domain-change tracking shall advance for worklog, trash, preset, issue, issue-cache, saved plan, delivery attempt, and daily schedule commits. Activity-only commits shall refresh activity without marking drafts stale or recalculating availability. The TUI shall distinguish its own domain commits from external commits, including when both occur between polls. Refreshes deferred by a draft or operation shall run after it closes, completes, or is canceled.
 - [ ] NFR-571: The TUI shall show an optimistic running activity immediately and correlate asynchronous completion with the same activity ID.
 - [ ] NFR-572: Activity rendering shall fit the existing 100-by-28 minimum viewport, remain usable without color, and shall not add a numbered TUI destination.
 

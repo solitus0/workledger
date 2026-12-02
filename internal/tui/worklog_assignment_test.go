@@ -30,7 +30,7 @@ func settleAssignment(t *testing.T, m model, cmd tea.Cmd) model {
 			continue
 		}
 		switch msg.(type) {
-		case worklogResultMsg, worklogAssignmentLoadedMsg, worklogAssignmentSuggestionsMsg, worklogAssignmentResultMsg, worklogMarksCheckedMsg, issuePickerReadyMsg, issuePickerResultMsg, trackerConsumedMsg, issueListResultMsg, issueTotalResultMsg:
+		case worklogResultMsg, worklogAssignmentLoadedMsg, worklogAssignmentSuggestionsMsg, worklogAssignmentResultMsg, worklogMarksCheckedMsg, issuePickerReadyMsg, issuePickerResultMsg, issueListResultMsg, issueTotalResultMsg, dayScheduleRevisionMsg:
 			next, follow := m.Update(msg)
 			m = next.(model)
 			queue = append(queue, follow)
@@ -57,8 +57,8 @@ func assignmentFixture(t *testing.T) (model, *worklogs.Service) {
 	}
 	load := m.startWorklogLoad()
 	message := load().(worklogResultMsg)
-	if message.err != nil || len(message.items) != 3 {
-		t.Fatalf("backlog load: view=%v count=%d err=%v", m.worklogView, len(message.items), message.err)
+	if message.err != nil || len(message.backlog) != 3 {
+		t.Fatalf("backlog load: view=%v count=%d err=%v", m.worklogView, len(message.backlog), message.err)
 	}
 	next, follow := m.Update(message)
 	m = settleAssignment(t, next.(model), follow)

@@ -41,7 +41,7 @@ func TestTimelineRangeBracketGeometry(t *testing.T) {
 				if theme == "light" {
 					m.colors = deps.theme.Light
 				}
-				m.contextSettings = worklogs.ContextSettings{DayStart: "07:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600}
+				m.setTestDaySettings(worklogs.ContextSettings{DayStart: "07:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600})
 				m.worklogs = []worklogs.LocalWorklog{{ID: "selected", StartedAtUTC: m.selectedDate.Add(tc.start), DurationSeconds: int(tc.duration / time.Second)}}
 				selected := m.renderDayTimelineWidth(nil, "selected", 30)
 				unselected := m.renderDayTimelineWidth(nil, "", 30)
@@ -100,11 +100,12 @@ func selectionServiceModel(t *testing.T, width, height int, theme string) model 
 	if msg.err != nil {
 		t.Fatal(msg.err)
 	}
-	if len(msg.items) != 3 {
-		t.Fatalf("loaded %d records on %s (settings=%+v)", len(msg.items), msg.date, msg.settings)
-	}
 	next, _ := m.Update(msg)
-	return next.(model)
+	m = next.(model)
+	if len(m.worklogs) != 3 {
+		t.Fatalf("loaded %d records on %s", len(m.worklogs), m.selectedDate)
+	}
+	return m
 }
 
 func TestTimelineSelectionKeyboardServiceParity(t *testing.T) {
@@ -207,7 +208,7 @@ func TestTimelineCanvasSelectionNeverChangesBarCells(t *testing.T) {
 					if theme == "light" {
 						m.colors = deps.theme.Light
 					}
-					m.contextSettings = worklogs.ContextSettings{DayStart: "07:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600, Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"}}
+					m.setTestDaySettings(worklogs.ContextSettings{DayStart: "07:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 3600, Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"}})
 					m.worklogs = []worklogs.LocalWorklog{{ID: "selected", StartedAtUTC: m.selectedDate.Add(10 * time.Hour), DurationSeconds: duration}}
 					preview := []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(8 * time.Hour), DurationSeconds: 1800}}
 					selectedPlan, _ := m.buildTimelinePlan(preview, "selected", width)

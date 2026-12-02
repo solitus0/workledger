@@ -58,14 +58,14 @@ func (m model) updateTrash(key string) (tea.Model, tea.Cmd) {
 	if m.trashView == weekWorklogView {
 		switch key {
 		case "up", "k":
-			return m, m.selectTrashWeekDate(m.selectedDate.AddDate(0, 0, -1))
+			return m, m.selectTrashWeekDate(m.shiftSelectedDate(-1))
 		case "down", "j":
-			return m, m.selectTrashWeekDate(m.selectedDate.AddDate(0, 0, 1))
+			return m, m.selectTrashWeekDate(m.shiftSelectedDate(1))
 		case "left", "h":
-			m.selectedDate = m.selectedDate.AddDate(0, 0, -7)
+			m.selectedDate = m.shiftSelectedDate(-7)
 			return m, m.refreshCmd(refreshDateData)
 		case "right", "l":
-			m.selectedDate = m.selectedDate.AddDate(0, 0, 7)
+			m.selectedDate = m.shiftSelectedDate(7)
 			return m, m.refreshCmd(refreshDateData)
 		case "enter":
 			m.trashView = dayWorklogView
@@ -87,10 +87,10 @@ func (m model) updateTrash(key string) (tea.Model, tea.Cmd) {
 			m.openDetails("Trash details", m.renderTrashDetail())
 		}
 	case "left", "h":
-		m.selectedDate = m.selectedDate.AddDate(0, 0, -1)
+		m.selectedDate = m.shiftSelectedDate(-1)
 		return m, m.refreshCmd(refreshDateData)
 	case "right", "l":
-		m.selectedDate = m.selectedDate.AddDate(0, 0, 1)
+		m.selectedDate = m.shiftSelectedDate(1)
 		return m, m.refreshCmd(refreshDateData)
 	case "t":
 		m.selectedDate = beginningOfDay(m.deps.now(), m.workspace.cfg.Location)
@@ -103,7 +103,8 @@ func (m model) updateTrash(key string) (tea.Model, tea.Cmd) {
 
 func (m *model) selectTrashWeekDate(date time.Time) tea.Cmd {
 	start, end := weekBounds(m.selectedDate)
-	if date.Before(start) || date.After(end) {
+	civil := worklogs.CivilDate(date)
+	if civil.Before(start) || civil.After(end) {
 		return nil
 	}
 	m.selectedDate = date

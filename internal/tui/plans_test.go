@@ -365,6 +365,118 @@ func TestPlansViewsFitMinimumTerminal(t *testing.T) {
 	}
 }
 
+func TestPlansBoundsAfterMidnightDSTJump(t *testing.T) {
+	location, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, deps := testWorkspace(t)
+	ws.cfg.Location = location
+	deps.now = func() time.Time { return time.Date(2026, 9, 6, 12, 0, 0, 0, location) }
+	plans := ws.plans.(*fakePlans)
+	dayStart := time.Date(2026, 9, 6, 1, 0, 0, 0, location)
+	dayEnd := time.Date(2026, 9, 7, 0, 0, 0, 0, location)
+	weekStart := time.Date(2026, 8, 31, 0, 0, 0, 0, location)
+	plans.items = []reconcile.ListEntry{
+		{ID: "monday", CreatedAt: dayEnd.Add(30 * time.Minute)},
+		{ID: "sunday", CreatedAt: dayStart},
+	}
+	m := newModel(t.Context(), deps, ws, nil)
+	m.openPlanForm()
+	for _, test := range []struct {
+		name      string
+		listView  planListView
+		reconcile planWindowMode
+		start     time.Time
+	}{
+		{"day", planDayListView, planDayWindow, dayStart},
+		{"week", planWeekListView, planWeekWindow, weekStart},
+		{"custom", planDayListView, planCustomWindow, dayStart},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m.planListView, m.planForm.window = test.listView, test.reconcile
+			m.planForm.dateInputs[0].SetValue("2026-09-06")
+			m.planForm.dateInputs[1].SetValue("2026-09-06")
+			result := m.planListCmd(1)().(planListResultMsg)
+			if result.err != nil || len(result.items) != 1 || result.items[0].ID != "sunday" {
+				t.Fatalf("plan list included the next local date: %+v", result)
+			}
+			call := plans.rangeCalls[len(plans.rangeCalls)-1]
+			if !call.from.Equal(test.start) || !call.to.Equal(dayEnd) {
+				t.Fatalf("list bounds [%s, %s), want [%s, %s)", call.from, call.to, test.start, dayEnd)
+			}
+			from, to, err := m.planFormWindow()
+			if err != nil || !from.Equal(test.start) || !to.Add(time.Nanosecond).Equal(dayEnd) {
+				t.Fatalf("reconcile bounds [%s, %s]: %v", from, to, err)
+			}
+		})
+	}
+}
+
+func TestPlansDayReloadsAfterWorklogsWeekSkipsDate(t *testing.T) {
+	location, err := time.LoadLocation("Pacific/Apia")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, deps := testWorkspace(t)
+	ws.cfg.Location = location
+	deps.now = func() time.Time { return time.Date(2011, 12, 29, 12, 0, 0, 0, location) }
+	ws.plans.(*fakePlans).items = []reconcile.ListEntry{
+		{ID: "previous", CreatedAt: deps.now()},
+		{ID: "selected", CreatedAt: deps.now().Add(24 * time.Hour)},
+	}
+	m := newModel(t.Context(), deps, ws, nil)
+	m.width, m.height, m.activeTab = 140, 38, plansTab
+	next, dayList := m.Update(textKey("d"))
+	next, _ = next.(model).Update(dayList())
+	m = next.(model)
+	if len(m.plans) != 1 || m.plans[0].ID != "previous" {
+		t.Fatalf("initial plan list: %+v", m.plans)
+	}
+	oldResult := m.startPlanLoad()()
+	next, _ = m.Update(textKey("2"))
+	next, _ = next.(model).Update(textKey("w"))
+	m = next.(model)
+	load := m.startWorklogLoad()
+	next, _ = m.Update(load())
+	next, reload := next.(model).Update(textKey("j"))
+	m = next.(model)
+	if reload == nil || !m.planLoading || len(m.plans) != 0 || m.selectedDate.Format(time.DateOnly) != "2011-12-31" {
+		t.Fatalf("navigation kept an obsolete plan list for %s: %+v", m.selectedDate, m.plans)
+	}
+	next, _ = m.Update(oldResult)
+	m = next.(model)
+	if !m.planLoading || len(m.plans) != 0 {
+		t.Fatalf("the previous date's result repopulated the list: %+v", m.plans)
+	}
+	next, _ = m.Update(reload())
+	next, _ = next.(model).Update(textKey("3"))
+	m = next.(model)
+	if m.activeTab != plansTab || m.planLoading || len(m.plans) != 1 || m.plans[0].ID != "selected" {
+		t.Fatalf("Plans Day for %s has %+v", m.selectedDate, m.plans)
+	}
+}
+
+func TestPlansDayNavigationInvalidatesPendingReviewOfOldDate(t *testing.T) {
+	ws, deps := testWorkspace(t)
+	m := newModel(t.Context(), deps, ws, nil)
+	m.width, m.height, m.activeTab = 140, 38, plansTab
+	plans := ws.plans.(*fakePlans)
+	plans.items = []reconcile.ListEntry{{ID: "previous", CreatedAt: deps.now()}}
+	plans.plan = reconcile.Plan{ID: "previous"}
+	next, list := m.Update(textKey("d"))
+	next, _ = next.(model).Update(list())
+	next, detail := next.(model).Update(actionKey("enter"))
+	if detail == nil {
+		t.Fatal("review did not start")
+	}
+	next, _ = next.(model).Update(textKey("l"))
+	next, _ = next.(model).Update(detail())
+	if m := next.(model); m.plan != nil || !m.planLoading {
+		t.Fatalf("an obsolete review opened after changing dates: %+v", m.plan)
+	}
+}
+
 func TestPlanFormShowsRollbackDatesAndAcceptsSuggestedRange(t *testing.T) {
 	location, err := time.LoadLocation("America/Goose_Bay")
 	if err != nil {

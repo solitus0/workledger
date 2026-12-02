@@ -443,6 +443,14 @@ func testWorkspace(t *testing.T) (*workspace, dependencies) {
 	return ws, deps
 }
 
+func loadedWorklogRows(generation int, date time.Time, records []worklogs.LocalWorklog) worklogResultMsg {
+	return worklogResultMsg{
+		generation: generation,
+		date:       date,
+		context:    worklogs.ContextResult{Days: []worklogs.ContextDay{{Date: date.Format(time.DateOnly), Worklogs: records}}},
+	}
+}
+
 func worklogState(ws *workspace) *fakeWorklogState {
 	return ws.worklogs.(*fakeWorklogQueries).state
 }
@@ -452,6 +460,29 @@ func testRows() []worklogs.LocalWorklog {
 		ID: "row-1", IssueKey: "WL-1234", StartedAtUTC: time.Date(2026, 5, 21, 9, 0, 0, 0, time.UTC),
 		DurationSeconds: 7200, Description: "Implement ledger export", Revision: 3,
 	}}
+}
+
+func testResolvedSchedule(cfg config.EffectiveConfig, date time.Time, settings worklogs.ContextSettings) worklogs.ResolvedDaySchedule {
+	cfg.DayStart = firstText(settings.DayStart, cfg.DayStart)
+	cfg.DayEnd = firstText(settings.DayEnd, cfg.DayEnd)
+	cfg.DailyLunch = worklogs.ScheduleWithoutLunch
+	if settings.Lunch != nil {
+		cfg.DailyLunch = settings.Lunch.Start + "-" + settings.Lunch.End
+	}
+	if settings.DailyMinimumQuotaSeconds != 0 {
+		cfg.DailyMinimumQuotaSeconds = settings.DailyMinimumQuotaSeconds
+	}
+	return worklogs.DefaultDaySchedule(cfg, date)
+}
+
+func (m *model) setTestDaySettings(settings worklogs.ContextSettings) {
+	m.dayContext.ResolvedDaySchedule = testResolvedSchedule(m.workspace.cfg, m.selectedDate, settings)
+}
+
+func (m *model) setTestDayLunch(lunch *worklogs.ContextLunch) {
+	settings := m.dayContext.Settings
+	settings.Lunch = lunch
+	m.setTestDaySettings(settings)
 }
 
 func testWeekDays() []worklogs.ContextDay {

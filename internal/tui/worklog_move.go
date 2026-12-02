@@ -77,7 +77,7 @@ func (m model) updateMove(key string) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.move = nil
 		m.clearNotice()
-		return m, m.startWorklogLoad()
+		return m, m.refreshCmd(refreshWorklogs)
 	case "r":
 		return m, m.loadMove(0)
 	case "up", "down":
@@ -142,7 +142,8 @@ func (m model) updateMove(key string) (tea.Model, tea.Cmd) {
 func (m model) renderMove(width, height int) string {
 	state := m.move
 	source := state.preview.Source
-	lines := []string{"Move worklog · " + m.selectedDate.Format("2006-01-02"), source.IssueKey + " · " + formatDuration(source.DurationSeconds), ""}
+	date := beginningOfDay(source.StartedAtUTC, m.workspace.cfg.Location)
+	lines := []string{"Move worklog · " + date.Format(time.DateOnly), source.IssueKey + " · " + formatDuration(source.DurationSeconds), ""}
 	window := func(start time.Time) string {
 		return start.In(m.workspace.cfg.Location).Format("15:04") + "–" + start.Add(time.Duration(source.DurationSeconds)*time.Second).In(m.workspace.cfg.Location).Format("15:04")
 	}
@@ -154,14 +155,18 @@ func (m model) renderMove(width, height int) string {
 	} else {
 		lines = append(lines, fmt.Sprintf("%d valid positions · other worklogs stay fixed", len(state.preview.Positions)))
 	}
-	// Render authoritative bookings without the source so its old slot is free.
-	timeline := m
-	timeline.worklogs = state.preview.Day.Bookings
-	timeline.dayContext = worklogs.ContextDay{}
-	timeline.contextSettings = state.preview.Day.Settings
+	// The Move preview already excludes the source from its bookings.
+	schedule := state.preview.Day.ResolvedDaySchedule
+	if schedule.LocalDate.IsZero() {
+		schedule = worklogs.DefaultDaySchedule(m.workspace.cfg, date)
+	}
+	input := workdayTimeline(schedule)
+	input.bookings = state.preview.Day.Bookings
 	proposed := source
 	proposed.StartedAtUTC = state.destination
-	lines = append(lines, "", timeline.renderDayTimelineWidth([]worklogs.LocalWorklog{proposed}, "", width-2), "", timeline.renderTimelineLegendWidth([]worklogs.LocalWorklog{proposed}, "", width-2))
+	input.proposed = []worklogs.LocalWorklog{proposed}
+	timeline := m.renderTimeline(input, width-2, false, false)
+	lines = append(lines, "", timeline.bar, "", timeline.legend)
 	if state.err != "" {
 		lines = append(lines, m.paint(state.err, m.colors.Destructive))
 	}

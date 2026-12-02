@@ -219,6 +219,8 @@ func (m model) renderWorkspace(width, height int) string {
 		return lipgloss.NewCompositor(lipgloss.NewLayer(base), lipgloss.NewLayer(modal).X((width-modalWidth)/2).Y((height-modalHeight)/2).Z(1)).Render()
 	}
 	switch kind {
+	case interactionDaySchedule:
+		return m.renderDaySchedule(width, height)
 	case interactionMove:
 		return m.renderMove(width, height)
 	case interactionIssuePicker:
@@ -383,6 +385,8 @@ func (m model) renderFooter(width int) string {
 	case m.confirmationOverlayOpen():
 		primary = []actionHint{{"y / Enter", m.confirmationAction()}, {"n / Esc", "Cancel"}}
 		secondary = nil
+	case kind == interactionDaySchedule:
+		primary, secondary = m.scheduleForm.controls().footerHints(), nil
 	case kind == interactionMove:
 		primary = []actionHint{{"↑/↓", "Position"}, {"Ctrl+S", "Save"}, {"r", "Refresh positions"}, {"Esc", "Cancel"}}
 		secondary = nil

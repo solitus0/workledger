@@ -14,7 +14,7 @@ func (m model) handleMutationResult(msg mutationResultMsg) (tea.Model, tea.Cmd) 
 			return m.applyWorklogSaveResult(msg)
 		}
 		if msg.err == nil {
-			return m, m.consumeTrackerCmd(refreshForMutation(msg.kind) | msg.refresh)
+			return m, m.refreshCmd(refreshForMutation(msg.kind) | msg.refresh)
 		}
 		return m, nil
 	}
@@ -58,5 +58,5 @@ func (m model) handleMutationResult(msg mutationResultMsg) (tea.Model, tea.Cmd) 
 	if msg.kind == "restore-day" {
 		m.setNotice(noticeSuccess, fmt.Sprintf("restored %s on %s", pluralizeWorklogs(msg.deleted), m.selectedDate.Format("2006-01-02")))
 	}
-	return m, m.consumeTrackerCmd(refreshForMutation(msg.kind) | msg.refresh)
+	return m, m.refreshCmd(refreshForMutation(msg.kind) | msg.refresh)
 }

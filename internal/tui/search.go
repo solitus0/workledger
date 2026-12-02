@@ -244,7 +244,7 @@ func (m model) renderActions(width, height int) string {
 	}
 	info := ""
 	if m.activeTab == worklogsTab && m.worklogView == monthWorklogView {
-		info = "Quota assumes Mon–Fri; holidays and leave are not adjusted."
+		info = "Quota covers Mon–Fri and weekends with a saved quota. Holidays and leave use the same rules."
 	}
 	reserved := 3
 	if info != "" {

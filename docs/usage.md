@@ -27,9 +27,9 @@ workledger worklogs fit --issue PROJ-123 --today --duration 90m --description "R
 workledger worklogs fill --issue PROJ-123 --today --duration 3h --description "Implement retry handling"
 ```
 
-Placement respects existing bookings and configured lunch. Automatic placement starts entries before the workday end by default; an entry that starts before that boundary may finish afterward. `--overtime` explicitly allows a start at or after the configured end. Use it only when that is intended.
+Placement respects existing bookings and the effective lunch window. In the TUI, Fit and Fill show the schedule, quota, and bookings used to calculate the proposed times. Automatic placement starts entries before the workday end by default. An entry that starts before that boundary may finish afterward. Use `--overtime` to allow a start at or after the configured end.
 
-In Worklogs Day view, press `M` to preview moving the selected entry. Up/down selects valid destinations before or after another booking or at a workday boundary. `Ctrl+S` saves, `Esc` cancels, and `r` refreshes the source and available positions. A move keeps the same entry and duration, stays inside the configured day, and avoids lunch and other bookings.
+In Worklogs Day view, press `M` to preview moving the selected entry. Up/down selects valid destinations before or after another booking or at a workday boundary. `Ctrl+S` saves, `Esc` cancels, and `r` refreshes the source and available positions. A move keeps the same entry and duration, stays inside the effective workday, and avoids lunch and other bookings.
 
 [Placement illustration](images/fill_v_fit.png)
 
@@ -44,6 +44,8 @@ workledger worklogs schedule set --date 2026-12-02 --clear-lunch --quota 4h
 ```
 
 Use `--no-lunch` to leave lunch unreserved, `--clear-*` to restore one field’s YAML default, or `--clear-all` to restore every default for the date. If the saved boundaries exclude inherited lunch, no lunch is reserved. A quota of `0h` marks the target met with no work logged, while automatic placement can still use the day’s free slots.
+
+In the TUI, select a date in Day, Week, or Month and press `s` to edit its schedule. Week and Month report quota for weekdays and weekends with a saved quota. See [schedule controls](keybindings.md#edit-a-daily-schedule) for keyboard navigation.
 
 ## Work before an issue exists
 

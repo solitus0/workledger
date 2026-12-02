@@ -311,7 +311,7 @@ func (m model) handlePresetMutationResult(msg presetMutationResultMsg) (tea.Mode
 	m.presetDelete = nil
 	m.overlay = noOverlay
 	m.setNotice(noticeSuccess, msg.kind+" succeeded")
-	return m, m.consumeTrackerCmd(refreshPresets)
+	return m, m.refreshCmd(refreshPresets)
 }
 
 func (m model) presetIssueSuggestionsCmd() tea.Cmd {

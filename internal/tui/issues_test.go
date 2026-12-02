@@ -76,15 +76,12 @@ func TestIssuesEstimateSaveAndCancelPreserveSelection(t *testing.T) {
 	if cmd == nil {
 		t.Fatalf("save did not start: %s", m.issueFormError)
 	}
-	next, consume := m.Update(cmd())
+	next, refresh := m.Update(cmd())
 	m = next.(model)
-	if consume == nil || m.issueForm != nil {
+	if refresh == nil || m.issueForm != nil {
 		t.Fatal("save did not return to the list and schedule refresh")
 	}
-	next, _ = m.Update(consume())
-	m = next.(model)
-	next, _ = m.Update(m.issueListCmd(m.issuesGen)())
-	m = next.(model)
+	m = settleAssignment(t, m, refresh)
 	item := m.selectedIssue()
 	if item == nil || item.IssueKey != "SBAH-2" || *item.MaxEstimateSeconds != 20*3600 || *item.RemainingSeconds != 10*3600 {
 		t.Fatalf("save did not retain key and recalculate: %#v", item)

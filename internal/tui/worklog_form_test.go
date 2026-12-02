@@ -150,13 +150,9 @@ func TestLoadedWorklogsRefreshUnacceptedManualStartSuggestion(t *testing.T) {
 	m.form.placement = manualPlacement
 	m.worklogGen = 4
 
-	next, _ := m.Update(worklogResultMsg{
-		generation: 4,
-		date:       m.selectedDate,
-		items: []worklogs.LocalWorklog{{
-			StartedAtUTC: time.Date(2026, 5, 21, 13, 50, 0, 0, time.UTC), DurationSeconds: 3600,
-		}},
-	})
+	next, _ := m.Update(loadedWorklogRows(4, m.selectedDate, []worklogs.LocalWorklog{{
+		StartedAtUTC: time.Date(2026, 5, 21, 13, 50, 0, 0, time.UTC), DurationSeconds: 3600,
+	}}))
 	m = next.(model)
 	if got := m.form.suggestedStart; got != "14:50" || m.form.inputs[startInput].Value() != "" {
 		t.Fatalf("refreshed suggestion=%q input=%q", got, m.form.inputs[startInput].Value())
@@ -515,6 +511,26 @@ func TestExternalChangeRecalculatesAutomaticAddWithoutStalingDraft(t *testing.T)
 	}
 }
 
+func TestWorklogSaveResumesDeferredWorkspaceRefreshes(t *testing.T) {
+	ws, deps := testWorkspace(t)
+	m := newModel(t.Context(), deps, ws, nil)
+	m.openAddForm()
+	presetGen, planGen, trashGen := m.presetGen, m.planListGen, m.trashGen
+	for range 2 {
+		next, _ := m.Update(pollResultMsg{changed: true})
+		m = next.(model)
+	}
+	if m.presetGen != presetGen || m.planListGen != planGen || m.trashGen != trashGen {
+		t.Fatal("workspace reads should wait for the draft to close")
+	}
+	next, cmd := m.Update(mutationResultMsg{kind: "add", draftGeneration: m.form.generation})
+	m = next.(model)
+	if cmd == nil || m.form != nil || m.deferredRefresh != 0 ||
+		m.presetGen != presetGen+1 || m.planListGen != planGen+1 || m.trashGen != trashGen+1 {
+		t.Fatal("successful save should coalesce and resume the deferred reads")
+	}
+}
+
 func TestChangedAutomaticPlacementRejectsSaveAndRefreshesPreview(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(context.Background(), deps, ws, nil)
@@ -665,11 +681,7 @@ func TestExternalChangeRefreshPreservesOrSelectsNearestRow(t *testing.T) {
 	if cmd == nil || m.worklogGen != 2 {
 		t.Fatalf("idle external change did not schedule refresh")
 	}
-	next, _ = m.Update(worklogResultMsg{
-		generation: m.worklogGen,
-		date:       m.selectedDate,
-		items:      []worklogs.LocalWorklog{{ID: "row-1", Revision: 1}, {ID: "row-3", Revision: 1}},
-	})
+	next, _ = m.Update(loadedWorklogRows(m.worklogGen, m.selectedDate, []worklogs.LocalWorklog{{ID: "row-1", Revision: 1}, {ID: "row-3", Revision: 1}}))
 	m = next.(model)
 	if selected := m.selectedWorklog(); selected == nil || selected.ID != "row-3" {
 		t.Fatalf("nearest remaining row = %#v, want row-3", selected)
@@ -698,10 +710,10 @@ func TestAutomaticAddFormExplainsDayAndProjectedOutcome(t *testing.T) {
 		ID: "existing", IssueKey: "WL-100", StartedAtUTC: time.Date(2026, 5, 21, 8, 0, 0, 0, time.UTC), DurationSeconds: 7200,
 	}}
 	m.dayContext = worklogs.ContextDay{Date: "2026-05-21", BookedSeconds: 7200}
-	m.contextSettings = worklogs.ContextSettings{
+	m.setTestDaySettings(worklogs.ContextSettings{
 		DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 28800,
 		Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"},
-	}
+	})
 	estimate := int64(14400)
 	m.issueMetadata = map[string]worklogs.IssueMetadata{
 		"WL-200": {IssueKey: "WL-200", SourceAdapterFamily: "jira_cloud", MaxEstimateSeconds: &estimate},

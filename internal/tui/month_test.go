@@ -42,9 +42,6 @@ func testMonthModel(t *testing.T, date time.Time) model {
 		m.contextSummary.BookedSeconds += day.BookedSeconds
 		m.contextSummary.WorklogCount += len(day.Worklogs)
 	}
-	m.contextSettings = worklogs.ContextSettings{
-		DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 8 * 3600,
-	}
 	m.selectContextDate(date)
 	return m
 }

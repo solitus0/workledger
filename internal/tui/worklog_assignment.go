@@ -345,6 +345,9 @@ func (m model) updateWorklogAssignment(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.worklogAssignment = nil
 			m.overlay = noOverlay
+			if s.stale {
+				return m, m.refreshCmd(refreshWorkspace &^ refreshActivity)
+			}
 			return m, nil
 		case "ctrl+k":
 			return m, m.openIssuePicker()
@@ -404,7 +407,10 @@ func (m model) applyWorklogAssignmentResult(msg worklogAssignmentResultMsg) (tea
 	m.worklogAssignment = nil
 	m.overlay = noOverlay
 	m.setNotice(noticeSuccess, fmt.Sprintf("Assigned %d worklogs", len(msg.result.Records)))
-	return m, m.consumeTrackerCmd(refreshWorklogs | refreshIssues)
+	if s.stale {
+		return m, m.refreshCmd(refreshWorkspace &^ refreshActivity)
+	}
+	return m, m.refreshCmd(refreshWorklogs | refreshIssues)
 }
 
 func (m model) renderWorklogAssignment(width, height int) string {

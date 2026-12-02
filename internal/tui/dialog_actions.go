@@ -139,6 +139,8 @@ func (m model) dialogActions() (string, []commandAction) {
 			add("shift+tab", "Shift+Tab", "Switch date field")
 		}
 		return "New reconcile plan", actions
+	case kind == interactionDaySchedule:
+		return "Edit day schedule", m.scheduleForm.controls().menuActions()
 	case kind == interactionMove:
 		if !m.move.saving {
 			add("up", "↑", "Earlier position")

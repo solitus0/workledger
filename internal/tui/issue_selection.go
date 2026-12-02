@@ -293,6 +293,9 @@ func (m model) updateEpicAssignment(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.overlay = noOverlay
 			m.epicAssignment = nil
+			if state.stale {
+				return m, m.refreshCmd(refreshWorkspace &^ refreshActivity)
+			}
 			return m, nil
 		case "up":
 			state.selected = max(0, state.selected-1)
@@ -367,6 +370,7 @@ func (m model) handleEpicAssignmentResult(msg epicAssignmentResultMsg) (tea.Mode
 			m.issues[index].Epic = msg.epic
 		}
 	}
+	stale := m.epicAssignment.stale
 	m.epicAssignment = nil
 	m.overlay = noOverlay
 	m.issueMarks = nil
@@ -377,7 +381,10 @@ func (m model) handleEpicAssignmentResult(msg epicAssignmentResultMsg) (tea.Mode
 		notice = "Removed epic from " + issueCountLabel(len(msg.keys))
 	}
 	m.setNotice(noticeSuccess, notice)
-	return m, m.consumeTrackerCmd(refreshIssues | refreshWorklogs)
+	if stale {
+		return m, m.refreshCmd(refreshWorkspace &^ refreshActivity)
+	}
+	return m, m.refreshCmd(refreshIssues | refreshWorklogs)
 }
 
 func (m model) renderEpicAssignment(width, height int) string {

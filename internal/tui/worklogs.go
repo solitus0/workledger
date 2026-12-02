@@ -49,6 +49,11 @@ func (m model) updateWorklogs(key string) (tea.Model, tea.Cmd) {
 		return m, m.refreshCmd(refreshDateData)
 	case "r":
 		return m, m.beginActivity("worklogs.refresh", m.selectedDate.Format("2006-01-02"), m.startWorklogLoad())
+	case "s":
+		if m.canEditDaySchedule() {
+			cmd := m.loadDaySchedule(m.selectedDate.Format(time.DateOnly))
+			return m, cmd
+		}
 	case "a":
 		return m, m.openAddForm()
 	case "A":
@@ -108,7 +113,7 @@ func (m model) updateWorklogs(key string) (tea.Model, tea.Cmd) {
 		if key == "left" || key == "h" {
 			days = -1
 		}
-		m.selectedDate = m.selectedDate.AddDate(0, 0, days)
+		m.selectedDate = m.shiftSelectedDate(days)
 		return m, m.refreshCmd(refreshDateData)
 	case "M":
 		if m.canOpenMove() {
@@ -119,7 +124,7 @@ func (m model) updateWorklogs(key string) (tea.Model, tea.Cmd) {
 			m.openEditForm(*selected)
 			if m.worklogView == unassignedWorklogView {
 				m.selectedDate = beginningOfDay(selected.StartedAtUTC, m.workspace.cfg.Location)
-				return m, m.startWorklogLoad()
+				return m, m.refreshCmd(refreshWorklogs | refreshPlans)
 			}
 		}
 	case "enter":
@@ -133,14 +138,14 @@ func (m model) updateWorklogs(key string) (tea.Model, tea.Cmd) {
 func (m model) updateWeek(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "up", "k":
-		m.selectContextDate(m.selectedDate.AddDate(0, 0, -1))
+		return m.selectWeekDate(m.shiftSelectedDate(-1))
 	case "down", "j":
-		m.selectContextDate(m.selectedDate.AddDate(0, 0, 1))
+		return m.selectWeekDate(m.shiftSelectedDate(1))
 	case "left", "h":
-		m.selectedDate = m.selectedDate.AddDate(0, 0, -7)
+		m.selectedDate = m.shiftSelectedDate(-7)
 		return m, m.refreshCmd(refreshDateData)
 	case "right", "l":
-		m.selectedDate = m.selectedDate.AddDate(0, 0, 7)
+		m.selectedDate = m.shiftSelectedDate(7)
 		return m, m.refreshCmd(refreshDateData)
 	case "enter":
 		return m.switchWorklogView(dayWorklogView)
@@ -148,24 +153,35 @@ func (m model) updateWeek(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m model) selectWeekDate(date time.Time) (tea.Model, tea.Cmd) {
+	previous := m.selectedDate
+	m.selectContextDate(date)
+	if sameDay(m.selectedDate, previous) {
+		return m, nil
+	}
+	var refresh refreshScope
+	if m.worklogLoading {
+		refresh |= refreshWorklogs
+	}
+	if m.currentPlanListRange() != m.planListRange {
+		refresh |= refreshPlans
+	}
+	return m, m.refreshCmd(refresh)
+}
+
 func (m *model) selectContextDate(date time.Time) {
 	rangeStart, rangeEnd := m.worklogBounds(m.selectedDate)
-	if date.Before(rangeStart) || date.After(rangeEnd) {
+	civil := worklogs.CivilDate(date)
+	if civil.Before(rangeStart) || civil.After(rangeEnd) {
 		return
 	}
-	m.selectedDate = date
-	for _, day := range m.contextDays {
-		if day.Date != date.Format("2006-01-02") {
-			continue
-		}
-		m.worklogs = day.Worklogs
-		m.dayContext = day
-		m.worklogSelected = clampIndex(m.worklogSelected, len(m.worklogs))
+	start, ok := worklogs.LocalDayStart(civil, m.workspace.cfg.Location)
+	if !ok {
 		return
 	}
-	m.worklogs = nil
-	m.dayContext = worklogs.ContextDay{Date: date.Format("2006-01-02")}
-	m.worklogSelected = 0
+	m.selectedDate = start
+	m.projectSelectedWorklogDay()
+	m.worklogSelected = clampIndex(m.worklogSelected, len(m.worklogs))
 }
 
 func (m model) switchWorklogView(view worklogView) (tea.Model, tea.Cmd) {
@@ -176,8 +192,16 @@ func (m model) switchWorklogView(view worklogView) (tea.Model, tea.Cmd) {
 		m.restoreWorklogSelection(m.selectedWorklogID())
 	}
 	if previous == unassignedWorklogView || view == unassignedWorklogView || (previous == monthWorklogView) != (view == monthWorklogView) {
-		m.worklogs = nil
-		m.contextDays = nil
+		m.clearWorklogRange()
+		if previous == unassignedWorklogView || view == unassignedWorklogView {
+			m.worklogSelected = 0
+		}
+		if view == unassignedWorklogView {
+			m.worklogs = nil
+		} else {
+			m.worklogs = m.dayContext.Worklogs
+			m.worklogSelected = clampIndex(m.worklogSelected, len(m.worklogs))
+		}
 		return m, m.startWorklogLoad()
 	}
 	return m, m.startIssueTotalLoad()
@@ -191,8 +215,24 @@ func (m model) worklogBounds(date time.Time) (time.Time, time.Time) {
 }
 
 func monthBounds(date time.Time) (time.Time, time.Time) {
-	start := time.Date(date.Year(), date.Month(), 1, 0, 0, 0, 0, date.Location())
+	start := time.Date(date.Year(), date.Month(), 1, 0, 0, 0, 0, time.UTC)
 	return start, start.AddDate(0, 1, -1)
+}
+
+func (m model) shiftSelectedDate(days int) time.Time {
+	step := 1
+	if days < 0 {
+		step = -1
+	}
+	return m.findWorklogDate(worklogs.CivilDate(m.selectedDate).AddDate(0, 0, days), step)
+}
+
+func (m model) findWorklogDate(date time.Time, step int) time.Time {
+	for ; ; date = date.AddDate(0, 0, step) {
+		if start, ok := worklogs.LocalDayStart(date, m.workspace.cfg.Location); ok {
+			return start
+		}
+	}
 }
 
 func (m model) updateMonth(key string) (tea.Model, tea.Cmd) {
@@ -214,22 +254,35 @@ func (m model) updateMonth(key string) (tea.Model, tea.Cmd) {
 		start, _ := monthBounds(m.selectedDate)
 		start = start.AddDate(0, months, 0)
 		_, end := monthBounds(start)
-		m.selectedDate = start.AddDate(0, 0, min(m.selectedDate.Day(), end.Day())-1)
+		date := start.AddDate(0, 0, min(m.selectedDate.Day(), end.Day())-1)
+		target := m.findWorklogDate(date, months)
+		if target.Month() != start.Month() {
+			target = m.findWorklogDate(date, -months)
+		}
+		m.selectedDate = target
 		return m, m.refreshCmd(refreshDateData)
 	case "enter":
 		return m.switchWorklogView(dayWorklogView)
 	default:
 		return m, nil
 	}
-	return m.selectMonthDate(m.selectedDate.AddDate(0, 0, shift))
+	date := worklogs.CivilDate(m.selectedDate).AddDate(0, 0, shift)
+	start, end := monthBounds(m.selectedDate)
+	for !date.Before(start) && !date.After(end) {
+		if selected, ok := worklogs.LocalDayStart(date, m.workspace.cfg.Location); ok {
+			return m.selectMonthDate(selected)
+		}
+		date = date.AddDate(0, 0, shift)
+	}
+	return m, nil
 }
 
 func (m model) selectMonthDate(date time.Time) (tea.Model, tea.Cmd) {
-	start, end := monthBounds(m.selectedDate)
-	if date.Before(start) || date.After(end) || sameDay(date, m.selectedDate) {
+	previous := m.selectedDate
+	m.selectContextDate(date)
+	if sameDay(m.selectedDate, previous) {
 		return m, nil
 	}
-	m.selectContextDate(date)
 	scope := refreshTrash | refreshPlans
 	if m.worklogLoading {
 		// A pending result is tied to the previously selected date.

@@ -93,9 +93,28 @@ func (m *model) startPlanLoad() tea.Cmd {
 	if m.workspace == nil || m.workspace.plans == nil {
 		return nil
 	}
-	m.planGen++
+	m.deferredRefresh &^= refreshPlans
+	dates := m.currentPlanListRange()
+	if dates != m.planListRange {
+		m.planListRange = dates
+		m.plans = nil
+		m.planSelected = 0
+		if m.plan == nil {
+			m.cancelPlanDetailLoad()
+		}
+	}
+	m.planListGen++
 	m.planLoading = true
-	return m.planListCmd(m.planGen)
+	return m.planListCmd(m.planListGen)
+}
+
+func (m model) currentPlanListRange() planDateRange {
+	date := worklogs.CivilDate(m.selectedDate)
+	if m.planListView == planWeekListView {
+		first, last := weekBounds(date)
+		return planDateRange{first, last}
+	}
+	return planDateRange{date, date}
 }
 
 func (m model) planListCmd(generation int) tea.Cmd {
@@ -103,15 +122,10 @@ func (m model) planListCmd(generation int) tea.Cmd {
 		return nil
 	}
 	service := m.workspace.plans
-	first := worklogs.CivilDate(m.selectedDate)
-	last := first
-	if m.planListView == planWeekListView {
-		first = worklogs.CivilWeekStart(first)
-		last = first.AddDate(0, 0, 6)
-	}
+	dates := m.currentPlanListRange()
 	location := m.workspace.cfg.Location
 	return func() tea.Msg {
-		window, err := worklogs.LocalDateWindow(first, last, location)
+		window, err := worklogs.LocalDateWindow(dates.first, dates.last, location)
 		if err != nil {
 			return planListResultMsg{generation: generation, err: err}
 		}
@@ -121,24 +135,79 @@ func (m model) planListCmd(generation int) tea.Cmd {
 }
 
 func (m *model) startSelectedPlanLoad() tea.Cmd {
-	selected := m.selectedPlanEntry()
-	if selected == nil || m.workspace == nil || m.workspace.plans == nil {
+	if m.workspace == nil || m.workspace.plans == nil {
 		return nil
 	}
-	m.planGen++
-	m.planLoading = true
-	return m.planLoadCmd(m.planGen, selected.ID)
+	if m.plan != nil {
+		return m.startPlanDetailLoad(m.plan.ID)
+	}
+	if selected := m.selectedPlanEntry(); selected != nil {
+		return m.startPlanDetailLoad(selected.ID)
+	}
+	return nil
 }
 
-func (m model) planLoadCmd(generation int, id string) tea.Cmd {
-	service := m.workspace.plans
+func (m *model) startPlanDetailLoad(id string) tea.Cmd {
+	m.deferredRefresh &^= refreshPlanReview
+	m.planDetailGen++
+	m.pendingPlanID = id
+	m.planDetailDirty = false
+	service, generation := m.workspace.plans, m.planDetailGen
 	return func() tea.Msg {
 		plan, err := service.LoadPlan(id)
 		return planLoadResultMsg{generation: generation, plan: plan, err: err}
 	}
 }
 
+func (m *model) cancelPlanDetailLoad() {
+	m.deferredRefresh &^= refreshPlanReview
+	m.planDetailGen++
+	m.pendingPlanID = ""
+	m.planDetailDirty = false
+}
+
+func (m *model) invalidatePlanReview() {
+	if m.pendingPlanID != "" {
+		m.planDetailDirty = true
+	} else if m.plan != nil {
+		m.deferredRefresh |= refreshPlanReview
+	}
+}
+
+func (m model) applyPlanDetail(msg planLoadResultMsg) (tea.Model, tea.Cmd) {
+	if msg.generation != m.planDetailGen {
+		return m, nil
+	}
+	if m.planDetailDirty {
+		return m, m.startPlanDetailLoad(m.pendingPlanID)
+	}
+	m.pendingPlanID = ""
+	if msg.err != nil {
+		m.setNotice(noticeError, msg.err.Error())
+		return m, nil
+	}
+	selectedScopeID := ""
+	if m.plan != nil && m.plan.ID == msg.plan.ID {
+		if item := m.selectedPlanItem(); item != nil {
+			selectedScopeID = item.ID
+		}
+	}
+	m.plan = &msg.plan
+	m.planItemSelected = 0
+	for index, item := range m.visiblePlanItems() {
+		if item.ID == selectedScopeID {
+			m.planItemSelected = index
+			break
+		}
+	}
+	if m.planOperation != nil {
+		return m, nil
+	}
+	return m, m.startPlanLoad()
+}
+
 func (m *model) openPlanForm() {
+	m.cancelPlanDetailLoad()
 	targets := m.resolvePlanTargets("push")
 	from := m.searchInput("YYYY-MM-DD")
 	from.Prompt = ""
@@ -317,6 +386,7 @@ func (m model) updatePlans(key string) (tea.Model, tea.Cmd) {
 				m.openDetails("Scope details", m.renderPlanScopeDetails(*item))
 			}
 		case "esc":
+			m.cancelPlanDetailLoad()
 			m.plan = nil
 			m.planItemSelected = 0
 		case "up", "k":
@@ -362,16 +432,12 @@ func (m model) updatePlans(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.planListView = planDayListView
-		m.plans = nil
-		m.planSelected = 0
 		return m, m.startPlanLoad()
 	case "w":
 		if m.planListView == planWeekListView {
 			return m, nil
 		}
 		m.planListView = planWeekListView
-		m.plans = nil
-		m.planSelected = 0
 		return m, m.startPlanLoad()
 	case "up", "k":
 		m.planSelected = max(0, m.planSelected-1)
@@ -382,26 +448,22 @@ func (m model) updatePlans(key string) (tea.Model, tea.Cmd) {
 		if m.planListView == planWeekListView {
 			days = -7
 		}
-		m.selectedDate = m.selectedDate.AddDate(0, 0, days)
-		m.plans = nil
-		m.planSelected = 0
+		m.selectedDate = m.shiftSelectedDate(days)
 		return m, m.refreshCmd(refreshDateData)
 	case "right", "l":
 		days := 1
 		if m.planListView == planWeekListView {
 			days = 7
 		}
-		m.selectedDate = m.selectedDate.AddDate(0, 0, days)
-		m.plans = nil
-		m.planSelected = 0
+		m.selectedDate = m.shiftSelectedDate(days)
 		return m, m.refreshCmd(refreshDateData)
 	case "t":
 		m.selectedDate = beginningOfDay(m.deps.now(), m.workspace.cfg.Location)
-		m.plans = nil
-		m.planSelected = 0
 		return m, m.refreshCmd(refreshDateData)
 	case "enter":
 		return m, m.startSelectedPlanLoad()
+	case "esc":
+		m.cancelPlanDetailLoad()
 	case "n":
 		m.openPlanForm()
 	case "r":
@@ -411,6 +473,7 @@ func (m model) updatePlans(key string) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) startPlanOperation(kind, retryScope string) tea.Cmd {
+	m.cancelPlanDetailLoad()
 	ctx, cancel := context.WithCancel(m.ctx)
 	progressCh := make(chan progress.Event, 32)
 	planID, token := "", ""
@@ -427,6 +490,49 @@ func (m *model) startPlanOperation(kind, retryScope string) tea.Cmd {
 		summary = m.planForm.direction + " · " + m.planFormWindowLabel()
 	}
 	return tea.Batch(m.beginActivity(kind, summary, operation), waitPlanProgressCmd(progressCh))
+}
+
+func (m model) applyPlanOperationResult(msg planOperationResultMsg) (tea.Model, tea.Cmd) {
+	if operation := m.planOperation; operation != nil && operation.cancel != nil {
+		operation.cancel()
+	}
+	m.planOperation = nil
+	m.planForm = nil
+	if msg.kind != "plan.reconcile" {
+		title, content := planExecutionResultDetails(msg)
+		m.openDetails(title, content)
+		return m, tea.Batch(m.startPlanDetailLoad(msg.planID), m.refreshCmd(refreshWorklogs|refreshTrash|refreshIssues))
+	}
+	if msg.err != nil {
+		title := "Plan operation failed"
+		if errors.Is(msg.err, context.Canceled) {
+			title = "Plan operation canceled"
+		}
+		m.openDetails(title, planOperationErrorMessage(msg.err))
+		if msg.planID != "" {
+			return m, m.startPlanDetailLoad(msg.planID)
+		}
+		return m, m.startPlanLoad()
+	}
+	if msg.reconcile.Plan == nil {
+		m.setNotice(noticeInfo, "remote and local worklogs already match; no plan was created")
+		if skipped := msg.reconcile.NoPlan; skipped != nil && skipped.SkippedUnassignedCount > 0 {
+			m.setNotice(noticeInfo, fmt.Sprintf("No sync changes · skipped %d unassigned worklogs (%s)", skipped.SkippedUnassignedCount, formatDuration(skipped.SkippedUnassignedSeconds)))
+		}
+		return m, m.startPlanLoad()
+	}
+	list := m.startPlanLoad()
+	m.plan = msg.reconcile.Plan
+	m.planItemSelected = 0
+	if failures := planReconcileFailures(msg.reconcile); len(failures) > 0 {
+		m.openDetails("Plan saved with inspection failures", "Review this saved plan before applying. No worklogs were changed.\n\n"+strings.Join(failures, "\n\n"))
+	} else {
+		m.setNotice(noticeSuccess, "saved reconcile plan created; review it before applying")
+		if p := msg.reconcile.Plan; p.SkippedUnassignedCount > 0 {
+			m.setNotice(noticeInfo, fmt.Sprintf("Plan saved · skipped %d unassigned worklogs (%s)", p.SkippedUnassignedCount, formatDuration(p.SkippedUnassignedSeconds)))
+		}
+	}
+	return m, list
 }
 
 func (m model) planOperationCmd(ctx context.Context, kind, retryScope, planID, token string, progressCh chan progress.Event) tea.Cmd {

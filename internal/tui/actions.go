@@ -38,6 +38,9 @@ func (m model) commandActions() []commandAction {
 	if m.activeTab == worklogsTab && m.workspace != nil {
 		add("a", "a", "Add worklog")
 		add("A", "A", "Add from preset")
+		if m.canEditDaySchedule() {
+			add("s", "s", "Edit day schedule")
+		}
 		if m.isWorklogList() {
 			add("/", "/", "Find local worklogs")
 			add("space", "Space", "Toggle worklog selection and advance")

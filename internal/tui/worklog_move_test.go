@@ -23,7 +23,7 @@ func moveTestModel(t *testing.T) (model, *fakeWorklogState) {
 	source := worklogs.LocalWorklog{ID: "selected", IssueKey: "ITO-4807", StartedAtUTC: time.Date(2026, 5, 21, 11, 0, 0, 0, time.UTC), DurationSeconds: 3600, Revision: 3}
 	m.worklogs = []worklogs.LocalWorklog{source}
 	state := worklogState(ws)
-	state.movePreview = worklogs.MovePreview{Source: source, Positions: []time.Time{source.StartedAtUTC, source.StartedAtUTC.Add(4 * time.Hour), source.StartedAtUTC.Add(5 * time.Hour)}, Day: worklogs.PlacementDay{ResolvedDaySchedule: worklogs.ResolvedDaySchedule{Settings: worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}}}}
+	state.movePreview = worklogs.MovePreview{Source: source, Positions: []time.Time{source.StartedAtUTC, source.StartedAtUTC.Add(4 * time.Hour), source.StartedAtUTC.Add(5 * time.Hour)}, Day: worklogs.PlacementDay{ResolvedDaySchedule: m.selectedDaySchedule()}}
 	state.context.Days = []worklogs.ContextDay{{Date: "2026-05-21", Worklogs: m.worklogs}}
 	return m, state
 }
@@ -71,7 +71,7 @@ func TestMoveKeyboardPreviewSaveAndSelection(t *testing.T) {
 	if checked != 1 || len(state.moves) != 1 || state.moves[0].revision != 3 || m.move != nil || m.selectAfterID != "selected" {
 		t.Fatalf("save failed: %#v", state.moves)
 	}
-	next, _ = m.Update(worklogResultMsg{generation: m.worklogGen, date: m.selectedDate, items: []worklogs.LocalWorklog{{ID: "other"}, state.movePreview.Source}})
+	next, _ = m.Update(loadedWorklogRows(m.worklogGen, m.selectedDate, []worklogs.LocalWorklog{{ID: "other"}, state.movePreview.Source}))
 	m = next.(model)
 	if m.selectedWorklogID() != "selected" {
 		t.Fatal("selection lost after refresh")

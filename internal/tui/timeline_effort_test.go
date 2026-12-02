@@ -30,7 +30,7 @@ func TestLunchPreviewReclassifiesLaterBookingAndCancelRestoresQuota(t *testing.T
 	ws, deps := testWorkspace(t)
 	m := newModel(t.Context(), deps, ws, nil)
 	m.width, m.height = 600, 36
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"}}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"}})
 	m.worklogs = []worklogs.LocalWorklog{
 		{ID: "morning", StartedAtUTC: m.selectedDate.Add(8 * time.Hour), DurationSeconds: 4 * 3600},
 		{ID: "afternoon", StartedAtUTC: m.selectedDate.Add(13 * time.Hour), DurationSeconds: 4 * 3600},
@@ -38,6 +38,13 @@ func TestLunchPreviewReclassifiesLaterBookingAndCancelRestoresQuota(t *testing.T
 	before := m.renderDayTimelineWidth(nil, "afternoon", 544)
 	m.openAddForm()
 	m.form.noLunch = true
+	settings := m.dayContext.Settings
+	settings.Lunch = nil
+	m.form.previewDay = &worklogs.PlacementDay{
+		ResolvedDaySchedule: testResolvedSchedule(ws.cfg, m.selectedDate, settings),
+		Bookings:            m.worklogs,
+		BookedSeconds:       8 * 3600,
+	}
 	m.form.previewRecords = []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(12 * time.Hour), DurationSeconds: 3600}}
 	_, _, band, _ := timelineParts(t, m.renderDayTimelineWidth(m.form.previewRecords, "", 544))
 	cells := []rune(band)
@@ -85,7 +92,7 @@ func TestTimelinePaintsLastTwoHoursAfterEarlyStartAndWorkedLunch(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(t.Context(), deps, ws, nil)
 	m.width, m.height = 600, 36
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 8 * 3600, Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"}}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 8 * 3600, Lunch: &worklogs.ContextLunch{Start: "12:00", End: "13:00"}})
 	m.worklogs = []worklogs.LocalWorklog{{ID: "all", StartedAtUTC: m.selectedDate.Add(7 * time.Hour), DurationSeconds: 10 * 3600}}
 	// One minute per column makes the target boundary inspectable at 15:00.
 	ruler, _, band, _ := timelineParts(t, m.renderDayTimelineWidth(nil, "", 604))
@@ -98,5 +105,22 @@ func TestTimelinePaintsLastTwoHoursAfterEarlyStartAndWorkedLunch(t *testing.T) {
 	}
 	if strings.Count(band, "▏") != 39 {
 		t.Fatalf("actual OT did not retain the quarter-hour grid: %q", band)
+	}
+}
+
+func TestTimelineUsesScheduleClockInterpretation(t *testing.T) {
+	ws, deps := testWorkspace(t)
+	m := newModel(t.Context(), deps, ws, nil)
+	m.width, m.height = 140, 38
+	// These existing config and CLI forms retain their original spelling while
+	// the schedule calculation interprets the clock prefix.
+	m.setTestDaySettings(worklogs.ContextSettings{
+		DayStart: "08:05suffix", DayEnd: "17:00",
+		Lunch: &worklogs.ContextLunch{Start: "12:04suffix", End: "12:45"},
+	})
+	timeline := m.renderTimeline(m.selectedDayTimeline(nil, ""), 120, false, false)
+	ruler, _, band, _ := timelineParts(t, timeline.bar)
+	if !strings.HasPrefix(ruler, "08:05") || !strings.Contains(band, "╱") || !strings.Contains(timeline.legend, "╱ lunch") {
+		t.Fatalf("timeline diverged from the effective workday: ruler=%q band=%q legend=%q", ruler, band, timeline.legend)
 	}
 }

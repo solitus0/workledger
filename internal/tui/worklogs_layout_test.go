@@ -51,7 +51,7 @@ func TestCompactAvailabilityRetainsAWindowAndLunchExclusion(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(t.Context(), deps, ws, nil)
 	m.dayContext.Date = m.selectedDate.Format("2006-01-02")
-	m.contextSettings.Lunch = &worklogs.ContextLunch{Start: "12:00", End: "12:45"}
+	m.setTestDayLunch(&worklogs.ContextLunch{Start: "12:00", End: "12:45"})
 	for _, hour := range []int{8, 14, 16} {
 		start := m.selectedDate.Add(time.Duration(hour) * time.Hour)
 		m.dayContext.FreeSlots = append(m.dayContext.FreeSlots, worklogs.ContextFreeSlot{Start: start, End: start.Add(30 * time.Minute), DurationSeconds: 1800})

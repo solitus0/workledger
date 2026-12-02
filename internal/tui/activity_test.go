@@ -144,7 +144,7 @@ func TestActivityCommitDoesNotStaleOpenEditor(t *testing.T) {
 	m.openAddForm()
 	next, cmd := m.Update(pollResultMsg{activityChanged: true})
 	m = next.(model)
-	if m.form == nil || m.form.stale || m.reloadAfterForm {
+	if m.form == nil || m.form.stale || m.deferredRefresh != 0 {
 		t.Fatalf("activity-only change affected editor: %+v", m.form)
 	}
 	if cmd == nil {

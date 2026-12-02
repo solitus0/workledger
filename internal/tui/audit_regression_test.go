@@ -59,7 +59,7 @@ func TestNarrowPlacementProtectsControlsAndExactTimes(t *testing.T) {
 				m.form.inputs[issueInput].SetValue("APP-1")
 				m.form.inputs[durationInput].SetValue("1h")
 				m.form.inputs[descriptionInput].SetValue(strings.Repeat("Detailed work description ", 8))
-				m.contextSettings.Lunch = &worklogs.ContextLunch{Start: "12:00", End: "12:45"}
+				m.setTestDayLunch(&worklogs.ContextLunch{Start: "12:00", End: "12:45"})
 				m.form.previewRecords = []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(8 * time.Hour), DurationSeconds: 1800}, {StartedAtUTC: m.selectedDate.Add(14 * time.Hour), DurationSeconds: 900}, {StartedAtUTC: m.selectedDate.Add(16 * time.Hour), DurationSeconds: 900}}
 				view := ansi.Strip(m.render())
 				for _, cue := range []string{"Worklog details", "Description", "Placement", "Calculated", "08:00–08:30", "F2 Times"} {

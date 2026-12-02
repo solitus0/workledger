@@ -24,10 +24,12 @@ func TestTimelineResolutionAcrossBrowsingAndPlacementWindows(t *testing.T) {
 					if theme == "light" {
 						m.colors = deps.theme.Light
 					}
-					m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+					m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 					record := worklogs.LocalWorklog{ID: "ot", IssueKey: "WL-101", StartedAtUTC: m.selectedDate.Add(7 * time.Hour), DurationSeconds: 10 * 3600, Revision: 1}
 					m.worklogs = []worklogs.LocalWorklog{record}
-					m.dayContext = worklogs.ContextDay{Date: m.selectedDate.Format("2006-01-02"), BookedSeconds: 10 * 3600, Worklogs: m.worklogs}
+					m.dayContext.Date = m.selectedDate.Format(time.DateOnly)
+					m.dayContext.BookedSeconds = 10 * 3600
+					m.dayContext.Worklogs = m.worklogs
 					m.contextDays = []worklogs.ContextDay{m.dayContext}
 					if strings.HasSuffix(window, " from Week") {
 						m.worklogView = weekWorklogView
@@ -49,7 +51,7 @@ func TestTimelineResolutionAcrossBrowsingAndPlacementWindows(t *testing.T) {
 					case "Edit":
 						m.openEditForm(record)
 					case "Move":
-						m.move = &moveState{preview: worklogs.MovePreview{Source: record, Day: worklogs.PlacementDay{ResolvedDaySchedule: worklogs.ResolvedDaySchedule{Settings: m.contextSettings}}}, destination: record.StartedAtUTC}
+						m.move = &moveState{preview: worklogs.MovePreview{Source: record, Day: worklogs.PlacementDay{ResolvedDaySchedule: m.dayContext.ResolvedDaySchedule}}, destination: record.StartedAtUTC}
 					}
 					raw := m.render()
 					if deps.noColor && strings.Contains(raw, "\x1b") {
@@ -120,7 +122,7 @@ func TestTimelineQuarterResolutionPersistsWithOvertime(t *testing.T) {
 			ws, deps := testWorkspace(t)
 			m := newModel(t.Context(), deps, ws, nil)
 			m.width, m.height = 260, 36
-			m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+			m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 			records := []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(tc.start), DurationSeconds: int(tc.duration / time.Second)}}
 			var preview []worklogs.LocalWorklog
 			if tc.preview {
@@ -130,7 +132,7 @@ func TestTimelineQuarterResolutionPersistsWithOvertime(t *testing.T) {
 			}
 			overtimePlan, _ := m.buildTimelinePlan(preview, "", 144)
 			regular := m
-			regular.contextSettings.DailyMinimumQuotaSeconds = 24 * 3600
+			regular.dayContext.Settings.DailyMinimumQuotaSeconds = 24 * 3600
 			regularPlan, _ := regular.buildTimelinePlan(preview, "", 144)
 			if overtimePlan.scale != regularPlan.scale || !reflect.DeepEqual(overtimePlan.divisions, regularPlan.divisions) {
 				t.Fatal("overtime changed the quarter-hour geometry")
@@ -160,7 +162,7 @@ func TestTimelineQuarterGridPreservesPartialSelectionLunchAndProposal(t *testing
 	ws, deps := testWorkspace(t)
 	m := newModel(t.Context(), deps, ws, nil)
 	m.width, m.height = 600, 36
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 28 * 60, Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"}}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 28 * 60, Lunch: &worklogs.ContextLunch{Start: "12:00", End: "12:45"}})
 	m.worklogs = []worklogs.LocalWorklog{
 		{ID: "early", StartedAtUTC: m.selectedDate.Add(7*time.Hour + 52*time.Minute), DurationSeconds: 8 * 60},
 		{ID: "selected", StartedAtUTC: m.selectedDate.Add(9*time.Hour + 10*time.Minute), DurationSeconds: 20 * 60},
@@ -190,7 +192,7 @@ func TestLateManualPreviewDoesNotClaimToStartBeforeWorkdayEnd(t *testing.T) {
 	ws, deps := testWorkspace(t)
 	m := newModel(t.Context(), deps, ws, nil)
 	m.width, m.height = 100, 28
-	m.contextSettings = worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}
+	m.setTestDaySettings(worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"})
 	m.openAddForm()
 	m.form.placement = manualPlacement
 	for _, tc := range []struct {
@@ -218,7 +220,7 @@ func TestWeekTimelineChangesOnlyDividersWhenDayHasOvertime(t *testing.T) {
 			if theme == "light" {
 				m.colors = deps.theme.Light
 			}
-			m.contextSettings = worklogs.ContextSettings{DayStart: "07:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 8 * 3600}
+			m.setTestDaySettings(worklogs.ContextSettings{DayStart: "07:00", DayEnd: "17:00", DailyMinimumQuotaSeconds: 8 * 3600})
 			m.worklogs = []worklogs.LocalWorklog{{StartedAtUTC: m.selectedDate.Add(7 * time.Hour), DurationSeconds: 10 * 3600}}
 			parts := func() (string, string, string, string) {
 				return timelineParts(t, strings.Join(strings.Split(m.renderWeekDayDetail(144, 30), "\n")[2:], "\n"))
@@ -231,7 +233,7 @@ func TestWeekTimelineChangesOnlyDividersWhenDayHasOvertime(t *testing.T) {
 			if ruler != dayRuler || upper != dayUpper || lower != dayLower {
 				t.Fatal("weekly resolution changed scale, state colors, or bar geometry")
 			}
-			m.contextSettings.DailyMinimumQuotaSeconds = 10 * 3600
+			m.dayContext.Settings.DailyMinimumQuotaSeconds = 10 * 3600
 			_, _, regular, _ := parts()
 			_, _, dayRegular, _ := timelineParts(t, m.renderDayTimelineWidth(nil, "", 144))
 			if strings.Count(regular, "▏") != 39 || regular != dayRegular {

@@ -69,16 +69,16 @@ func TestRefreshScopesOnlyStartRequestedCapabilities(t *testing.T) {
 	assertChanged := func(scope refreshScope, worklogs, trash, presets, plans, activities, issues bool) {
 		t.Helper()
 		m := newModel(t.Context(), deps, ws, nil)
-		beforeWorklogs, beforeTrash, beforePresets, beforePlans, beforeActivities, beforeIssues := m.worklogGen, m.trashGen, m.presetGen, m.planGen, m.activityGen, m.issuesGen
+		beforeWorklogs, beforeTrash, beforePresets, beforePlans, beforeActivities, beforeIssues := m.worklogGen, m.trashGen, m.presetGen, m.planListGen, m.activityGen, m.issuesGen
 		if cmd := m.refreshCmd(scope); cmd == nil {
 			t.Fatalf("refresh %v returned no command", scope)
 		}
 		if (m.worklogGen != beforeWorklogs) != worklogs || (m.trashGen != beforeTrash) != trash ||
-			(m.presetGen != beforePresets) != presets || (m.planGen != beforePlans) != plans ||
+			(m.presetGen != beforePresets) != presets || (m.planListGen != beforePlans) != plans ||
 			(m.activityGen != beforeActivities) != activities || (m.issuesGen != beforeIssues) != issues {
 			t.Fatalf("refresh %v changed generations worklogs=%t trash=%t presets=%t plans=%t activities=%t issues=%t", scope,
 				m.worklogGen != beforeWorklogs, m.trashGen != beforeTrash, m.presetGen != beforePresets,
-				m.planGen != beforePlans, m.activityGen != beforeActivities, m.issuesGen != beforeIssues)
+				m.planListGen != beforePlans, m.activityGen != beforeActivities, m.issuesGen != beforeIssues)
 		}
 	}
 

@@ -57,6 +57,7 @@ These examples use the same isolated capture flow. They cover minimum-size place
 | Window | Dark | Light |
 | --- | --- | --- |
 | Fill at 100 × 28 | [Capture](assets/screenshots/add-fill-minimum-dark.png) | [Capture](assets/screenshots/add-fill-minimum-light.png) |
+| Daily schedule editor at 100 × 28 | [Capture](assets/screenshots/day-schedule-minimum-dark.png) | [Capture](assets/screenshots/day-schedule-minimum-light.png) |
 | Long preset picker | [Capture](assets/screenshots/preset-picker-minimum-dark.png) | [Capture](assets/screenshots/preset-picker-minimum-light.png) |
 | Custom plan dates | [Capture](assets/screenshots/plan-dates-dark.png) | [Capture](assets/screenshots/plan-dates-light.png) |
 | Permanent preset deletion | [Capture](assets/screenshots/preset-delete-dark.png) | [Capture](assets/screenshots/preset-delete-light.png) |

@@ -42,6 +42,8 @@ var visibleActivityOperations = map[string]struct{}{
 	"worklogs.delete-day":  {},
 	"worklogs.shift":       {},
 	"worklogs.update":      {},
+
+	"worklogs.schedule.set": {},
 }
 
 func (m *model) beginActivity(operation, summary string, cmd tea.Cmd) tea.Cmd {

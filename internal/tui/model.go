@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -118,6 +117,7 @@ type runtimeState struct {
 	workspaceErr     error
 	workspaceLoading bool
 	workspaceGen     int
+	deferredRefresh  refreshScope
 }
 
 type shellState struct {
@@ -140,7 +140,6 @@ type worklogsScreen struct {
 	worklogs          []worklogs.LocalWorklog
 	contextDays       []worklogs.ContextDay
 	dayContext        worklogs.ContextDay
-	contextSettings   worklogs.ContextSettings
 	issueMetadata     map[string]worklogs.IssueMetadata
 	worklogSelected   int
 	worklogLoading    bool
@@ -155,6 +154,7 @@ type worklogsScreen struct {
 	contextSummary    worklogs.ContextSummary
 	selectAfterID     string
 	moveGen           int
+	scheduleGen       int
 	deleteSelection   []worklogs.LocalWorklog
 	worklogFilter     *worklogFilterState
 }
@@ -186,8 +186,9 @@ type statusScreen struct {
 }
 
 type interactionState struct {
-	overlay overlay
-	move    *moveState
+	overlay      overlay
+	move         *moveState
+	scheduleForm *dayScheduleForm
 	worklogDraftState
 	planForm          *planFormState
 	planOperation     *planOperationState
@@ -216,6 +217,7 @@ const (
 	interactionConfirmation
 	interactionWorklogForm
 	interactionMove
+	interactionDaySchedule
 	interactionPresetForm
 	interactionIssueForm
 	interactionPresetPicker
@@ -256,6 +258,9 @@ func (state interactionState) underlyingKind() interactionKind {
 	if state.planForm != nil {
 		return interactionPlanForm
 	}
+	if state.scheduleForm != nil {
+		return interactionDaySchedule
+	}
 	if state.move != nil {
 		return interactionMove
 	}
@@ -289,8 +294,12 @@ type plansScreen struct {
 	planItemSelected int
 	planShowAll      bool
 	planListView     planListView
+	planListRange    planDateRange
 	planLoading      bool
-	planGen          int
+	planListGen      int
+	planDetailGen    int
+	pendingPlanID    string
+	planDetailDirty  bool
 }
 
 type model struct {
@@ -325,15 +334,11 @@ type statusResultMsg struct {
 }
 
 type worklogResultMsg struct {
-	generation  int
-	date        time.Time
-	items       []worklogs.LocalWorklog
-	day         worklogs.ContextDay
-	settings    worklogs.ContextSettings
-	metadata    map[string]worklogs.IssueMetadata
-	summary     worklogs.ContextSummary
-	contextDays []worklogs.ContextDay
-	err         error
+	generation int
+	date       time.Time
+	context    worklogs.ContextResult
+	backlog    []worklogs.LocalWorklog
+	err        error
 }
 
 type issueTotalResultMsg struct {
@@ -377,32 +382,6 @@ type workspaceResultMsg struct {
 	err        error
 }
 
-type pollTickMsg time.Time
-
-type pollResultMsg struct {
-	changed         bool
-	activityChanged bool
-	err             error
-}
-
-type trackerConsumedMsg struct {
-	err     error
-	refresh refreshScope
-}
-
-type refreshScope uint8
-
-const (
-	refreshWorklogs refreshScope = 1 << iota
-	refreshTrash
-	refreshPresets
-	refreshPlans
-	refreshActivity
-	refreshIssues
-	refreshDateData  = refreshWorklogs | refreshTrash | refreshPlans
-	refreshWorkspace = refreshDateData | refreshPresets | refreshActivity | refreshIssues
-)
-
 type mutationResultMsg struct {
 	draftGeneration int
 	kind            string
@@ -441,8 +420,7 @@ func newModel(ctx context.Context, deps dependencies, ws *workspace, workspaceEr
 	if ws != nil && ws.cfg.Location != nil {
 		location = ws.cfg.Location
 	}
-	selectedDate := now.In(location)
-	selectedDate = time.Date(selectedDate.Year(), selectedDate.Month(), selectedDate.Day(), 0, 0, 0, 0, location)
+	selectedDate := beginningOfDay(now, location)
 	m := model{
 		runtimeState:   runtimeState{ctx: ctx, deps: deps, workspace: ws, workspaceErr: workspaceErr, workspaceLoading: ws == nil && workspaceErr == nil, workspaceGen: 1},
 		shellState:     shellState{activeTab: worklogsTab, colors: deps.theme.Dark, colorReady: !deps.waitForBackground, selectedDate: selectedDate},
@@ -452,8 +430,9 @@ func newModel(ctx context.Context, deps dependencies, ws *workspace, workspaceEr
 		presetsScreen:  presetsScreen{presetLoading: ws != nil, presetGen: 1},
 		issuesScreen:   issuesScreen{issuesLoading: ws != nil, issuesGen: 1, issueSelected: -1, issueSort: sortCreatedAt},
 		activityDrawer: activityDrawer{activityLoading: ws != nil, activityGen: 1},
-		plansScreen:    plansScreen{planLoading: ws != nil, planGen: 1, planListView: planWeekListView},
+		plansScreen:    plansScreen{planLoading: ws != nil, planListGen: 1, planListView: planWeekListView},
 	}
+	m.planListRange = m.currentPlanListRange()
 	if workspaceErr != nil {
 		m.activeTab = statusTab
 	}
@@ -469,7 +448,7 @@ func (m model) Init() tea.Cmd {
 		cmds = append(cmds, tea.RequestBackgroundColor)
 	}
 	if m.workspace != nil {
-		cmds = append(cmds, m.worklogCmd(m.worklogGen, m.selectedDate), m.trashCmd(m.trashGen, m.selectedDate), m.presetCmd(m.presetGen), m.issueListCmd(m.issuesGen), m.planListCmd(m.planGen), m.activityListCmd(m.activityGen))
+		cmds = append(cmds, m.worklogCmd(m.worklogGen, m.selectedDate), m.trashCmd(m.trashGen, m.selectedDate), m.presetCmd(m.presetGen), m.issueListCmd(m.issuesGen), m.planListCmd(m.planListGen), m.activityListCmd(m.activityGen))
 	} else if m.workspaceLoading {
 		cmds = append(cmds, m.workspaceCmd(m.workspaceGen))
 	}
@@ -481,6 +460,10 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 		if current, ok := next.(model); ok {
 			if historyCmd := current.syncIssueHistory(); historyCmd != nil {
 				cmd = tea.Batch(cmd, historyCmd)
+			}
+			cmd = tea.Batch(cmd, current.flushDeferredRefresh())
+			if current.activeTab == plansTab && current.planOperation == nil && current.planListRange != current.currentPlanListRange() {
+				cmd = tea.Batch(cmd, current.startPlanLoad())
 			}
 			next = current
 		}
@@ -544,6 +527,12 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 			m.statusConfigSelected = clampIndex(m.statusConfigSelected, len(m.statusConfigRows()))
 		}
 		return m, nil
+	case dayScheduleLoadedMsg:
+		return m.applyDayScheduleLoaded(msg)
+	case dayScheduleRevisionMsg:
+		return m.applyDayScheduleRevision(msg)
+	case dayScheduleSavedMsg:
+		return m.applyDayScheduleSaved(msg)
 	case movePreviewMsg:
 		return m.applyMovePreview(msg)
 	case worklogAssignmentSuggestionsMsg:
@@ -559,28 +548,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 	case worklogMarksCheckedMsg:
 		return m.applyWorklogMarksChecked(msg)
 	case worklogResultMsg:
-		if msg.generation != m.worklogGen || !sameDay(msg.date, m.selectedDate) {
-			return m, nil
-		}
-		m.worklogLoading = false
-		if msg.err != nil {
-			m.setNotice(noticeError, msg.err.Error())
-			return m, nil
-		}
-		selectedID := m.selectedWorklogID()
-		if m.selectAfterID != "" {
-			selectedID = m.selectAfterID
-			m.selectAfterID = ""
-		}
-		m.worklogs = msg.items
-		m.dayContext = msg.day
-		m.contextSettings = msg.settings
-		m.issueMetadata = msg.metadata
-		m.contextSummary = msg.summary
-		m.contextDays = msg.contextDays
-		m.updateWorklogStartSuggestion()
-		m.restoreWorklogSelection(selectedID)
-		return m, tea.Batch(m.startIssueTotalLoad(), m.checkWorklogMarks())
+		return m.applyWorklogResult(msg)
 	case issueTotalResultMsg:
 		selected := m.selectedWorklog()
 		if msg.generation != m.issueTotalGen || selected == nil || msg.issueKey != selected.IssueKey {
@@ -648,7 +616,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 		}
 		return m, nil
 	case planListResultMsg:
-		if msg.generation != m.planGen {
+		if msg.generation != m.planListGen {
 			return m, nil
 		}
 		m.planLoading = false
@@ -666,32 +634,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 		m.restorePlanSelection(selectedID)
 		return m, nil
 	case planLoadResultMsg:
-		if msg.generation != m.planGen {
-			return m, nil
-		}
-		m.planLoading = false
-		if msg.err != nil {
-			m.setNotice(noticeError, msg.err.Error())
-			return m, nil
-		}
-		selectedScopeID := ""
-		if m.plan != nil && m.plan.ID == msg.plan.ID {
-			if item := m.selectedPlanItem(); item != nil {
-				selectedScopeID = item.ID
-			}
-		}
-		m.plan = &msg.plan
-		m.planItemSelected = 0
-		for index, item := range m.visiblePlanItems() {
-			if item.ID == selectedScopeID {
-				m.planItemSelected = index
-				break
-			}
-		}
-		if m.planOperation != nil {
-			return m, nil
-		}
-		return m, m.startPlanLoad()
+		return m.applyPlanDetail(msg)
 	case planProgressMsg:
 		if m.planOperation == nil {
 			return m, nil
@@ -699,56 +642,13 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 		completedScope := msg.event.ScopeDone > m.planOperation.progress.ScopeDone
 		m.planOperation.progress = msg.event
 		if completedScope && m.planOperation.planID != "" {
-			m.planGen++
-			return m, tea.Batch(waitPlanProgressCmd(msg.ch), m.planLoadCmd(m.planGen, m.planOperation.planID))
+			return m, tea.Batch(waitPlanProgressCmd(msg.ch), m.startPlanDetailLoad(m.planOperation.planID))
 		}
 		return m, waitPlanProgressCmd(msg.ch)
 	case planProgressClosedMsg:
 		return m, nil
 	case planOperationResultMsg:
-		if m.planOperation != nil && m.planOperation.cancel != nil {
-			m.planOperation.cancel()
-		}
-		m.planOperation = nil
-		m.planForm = nil
-		if msg.kind != "plan.reconcile" {
-			title, content := planExecutionResultDetails(msg)
-			m.openDetails(title, content)
-			m.planGen++
-			return m, tea.Batch(m.planLoadCmd(m.planGen, msg.planID), m.startWorklogLoad(), m.startTrashLoad(), m.startIssueLoad())
-		}
-		if msg.err != nil {
-			title := "Plan operation failed"
-			if errors.Is(msg.err, context.Canceled) {
-				title = "Plan operation canceled"
-			}
-			m.openDetails(title, planOperationErrorMessage(msg.err))
-			if msg.planID != "" {
-				m.planGen++
-				return m, m.planLoadCmd(m.planGen, msg.planID)
-			}
-			return m, m.startPlanLoad()
-		}
-		if msg.kind == "plan.reconcile" {
-			if msg.reconcile.Plan == nil {
-				m.setNotice(noticeInfo, "remote and local worklogs already match; no plan was created")
-				if skipped := msg.reconcile.NoPlan; skipped != nil && skipped.SkippedUnassignedCount > 0 {
-					m.setNotice(noticeInfo, fmt.Sprintf("No sync changes · skipped %d unassigned worklogs (%s)", skipped.SkippedUnassignedCount, formatDuration(skipped.SkippedUnassignedSeconds)))
-				}
-				return m, m.startPlanLoad()
-			}
-			m.plan = msg.reconcile.Plan
-			m.planItemSelected = 0
-			if failures := planReconcileFailures(msg.reconcile); len(failures) > 0 {
-				m.openDetails("Plan saved with inspection failures", "Review this saved plan before applying. No worklogs were changed.\n\n"+strings.Join(failures, "\n\n"))
-			} else {
-				m.setNotice(noticeSuccess, "saved reconcile plan created; review it before applying")
-				if p := msg.reconcile.Plan; p != nil && p.SkippedUnassignedCount > 0 {
-					m.setNotice(noticeInfo, fmt.Sprintf("Plan saved · skipped %d unassigned worklogs (%s)", p.SkippedUnassignedCount, formatDuration(p.SkippedUnassignedSeconds)))
-				}
-			}
-			return m, m.startPlanLoad()
-		}
+		return m.applyPlanOperationResult(msg)
 	case workspaceResultMsg:
 		if msg.generation != m.workspaceGen {
 			if msg.workspace != nil && msg.workspace.close != nil {
@@ -775,59 +675,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, cmd tea.Cmd) {
 		}
 		return m, m.pollCmd()
 	case pollResultMsg:
-		cmds := []tea.Cmd{tickCmd()}
-		if msg.err != nil {
-			m.setNotice(noticeError, msg.err.Error())
-			return m, tea.Batch(cmds...)
-		}
-		if msg.activityChanged {
-			cmds = append(cmds, m.startActivityLoad())
-		}
-		if msg.changed {
-			if m.issueHistory != nil {
-				cmds = append(cmds, m.reloadIssueHistory())
-			}
-			if m.planOperation != nil {
-				return m, tea.Batch(cmds...)
-			}
-			if m.move != nil {
-				if !m.move.saving {
-					cmds = append(cmds, m.loadMove(m.move.preview.Source.Revision))
-				}
-			} else if m.worklogAssignment != nil {
-				m.worklogAssignment.stale = true
-				m.worklogAssignment.err = "Worklogs changed externally; cancel and reopen assignment."
-			} else if m.epicAssignment != nil {
-				m.epicAssignment.stale = true
-				m.epicAssignment.err = "Issues changed externally; cancel and reopen before applying."
-				cmds = append(cmds, m.startIssueLoad())
-			} else if m.issueForm != nil {
-				m.issueForm.stale = true
-				m.issueFormError = "issues changed externally; cancel and reopen before saving"
-				cmds = append(cmds, m.startIssueLoad())
-			} else if m.presetForm != nil {
-				m.presetForm.stale = true
-				m.setNotice(noticeWarning, "presets changed externally; reload before saving")
-				cmds = append(cmds, m.startPresetLoad())
-			} else if m.form != nil {
-				cmds = append(cmds, m.worklogDraftLedgerChanged())
-			} else {
-				cmds = append(cmds, m.refreshCmd(refreshWorkspace))
-				if m.plan != nil && m.workspace.plans != nil {
-					m.planGen++
-					cmds = append(cmds, m.planLoadCmd(m.planGen, m.plan.ID))
-				}
-			}
-		}
-		return m, tea.Batch(cmds...)
-	case trackerConsumedMsg:
-		if msg.err != nil {
-			m.setNotice(noticeError, msg.err.Error())
-		}
-		if msg.refresh != 0 {
-			return m, m.refreshCmd(msg.refresh)
-		}
-		return m, nil
+		return m.applyWorkspacePoll(msg)
 	case mutationResultMsg:
 		return m.handleMutationResult(msg)
 	case presetMutationResultMsg:
@@ -1091,17 +939,6 @@ func (m model) statusCmd(generation int) tea.Cmd {
 	}
 }
 
-func (m *model) startWorklogLoad() tea.Cmd {
-	if m.workspace == nil {
-		return nil
-	}
-	m.worklogRange = nil
-	m.clearContextOutsideSelection()
-	m.worklogGen++
-	m.worklogLoading = true
-	return m.worklogCmd(m.worklogGen, m.selectedDate)
-}
-
 func (m *model) startIssueTotalLoad() tea.Cmd {
 	m.issueTotalGen++
 	m.issueTotal = 0
@@ -1127,29 +964,6 @@ func (m model) issueTotalCmd(generation int, issueKey string) tea.Cmd {
 	}
 }
 
-func (m *model) refreshCmd(scope refreshScope) tea.Cmd {
-	cmds := make([]tea.Cmd, 0, 5)
-	if scope&refreshWorklogs != 0 {
-		cmds = append(cmds, m.startWorklogLoad())
-	}
-	if scope&refreshTrash != 0 {
-		cmds = append(cmds, m.startTrashLoad())
-	}
-	if scope&refreshPresets != 0 {
-		cmds = append(cmds, m.startPresetLoad())
-	}
-	if scope&refreshPlans != 0 {
-		cmds = append(cmds, m.startPlanLoad())
-	}
-	if scope&refreshActivity != 0 {
-		cmds = append(cmds, m.startActivityLoad())
-	}
-	if scope&refreshIssues != 0 {
-		cmds = append(cmds, m.startIssueLoad())
-	}
-	return tea.Batch(cmds...)
-}
-
 func (m *model) startTrashLoad() tea.Cmd {
 	if m.workspace == nil {
 		return nil
@@ -1169,69 +983,6 @@ func (m model) trashCmd(generation int, date time.Time) tea.Cmd {
 	}
 }
 
-func (m *model) clearContextOutsideSelection() {
-	if len(m.contextDays) == 0 {
-		return
-	}
-	rangeStart, rangeEnd := m.worklogBounds(m.selectedDate)
-	firstDate, firstErr := time.ParseInLocation("2006-01-02", m.contextDays[0].Date, m.workspace.cfg.Location)
-	lastDate, lastErr := time.ParseInLocation("2006-01-02", m.contextDays[len(m.contextDays)-1].Date, m.workspace.cfg.Location)
-	if firstErr == nil && lastErr == nil && sameDay(firstDate, rangeStart) && sameDay(lastDate, rangeEnd) {
-		return
-	}
-	m.contextDays = nil
-	m.contextSummary = worklogs.ContextSummary{}
-	m.worklogs = nil
-	m.dayContext = worklogs.ContextDay{Date: m.selectedDate.Format("2006-01-02")}
-	m.worklogSelected = 0
-}
-
-func (m model) worklogCmd(generation int, date time.Time) tea.Cmd {
-	ws := m.workspace
-	ctx := m.ctx
-	dateValue := date.Format("2006-01-02")
-	rangeStart, rangeEnd := m.worklogBounds(date)
-	unassigned := m.worklogView == unassignedWorklogView
-	return func() tea.Msg {
-		var backlog []worklogs.LocalWorklog
-		if unassigned {
-			var err error
-			backlog, _, err = ws.worklogs.List(ctx, ws.cfg, worklogs.ListFilters{Unassigned: true})
-			if err != nil {
-				return worklogResultMsg{generation: generation, date: date, err: err}
-			}
-		}
-		result, err := ws.worklogs.Context(ctx, ws.cfg, worklogs.ContextInput{
-			From: rangeStart.Format("2006-01-02"),
-			To:   rangeEnd.Format("2006-01-02"),
-		})
-		if err != nil {
-			return worklogResultMsg{generation: generation, date: date, err: err}
-		}
-		selectedDay := worklogs.ContextDay{Date: dateValue}
-		for _, day := range result.Days {
-			if day.Date == dateValue {
-				selectedDay = day
-				break
-			}
-		}
-		items := selectedDay.Worklogs
-		if unassigned {
-			items = backlog
-		}
-		return worklogResultMsg{
-			generation:  generation,
-			date:        date,
-			items:       items,
-			day:         selectedDay,
-			settings:    result.Settings,
-			metadata:    result.Metadata,
-			summary:     result.Summary,
-			contextDays: result.Days,
-		}
-	}
-}
-
 func (m *model) startWorkspaceOpen() tea.Cmd {
 	m.workspaceGen++
 	m.workspaceLoading = true
@@ -1242,42 +993,6 @@ func (m model) workspaceCmd(generation int) tea.Cmd {
 	return func() tea.Msg {
 		ws, err := m.deps.openWorkspace(m.ctx)
 		return workspaceResultMsg{generation: generation, workspace: ws, err: err}
-	}
-}
-
-func tickCmd() tea.Cmd {
-	return tea.Tick(time.Second, func(value time.Time) tea.Msg { return pollTickMsg(value) })
-}
-
-func (m model) pollCmd() tea.Cmd {
-	return func() tea.Msg {
-		changed, err := m.workspace.tracker.Poll(m.ctx)
-		if err != nil {
-			return pollResultMsg{err: err}
-		}
-		activityChanged, err := m.workspace.activityTracker.Poll(m.ctx)
-		return pollResultMsg{changed: changed, activityChanged: activityChanged, err: err}
-	}
-}
-
-func (m model) consumeTrackerCmd(refresh refreshScope) tea.Cmd {
-	if m.workspace == nil {
-		return nil
-	}
-	return func() tea.Msg {
-		_, err := m.workspace.tracker.Poll(m.ctx)
-		return trackerConsumedMsg{err: err, refresh: refresh}
-	}
-}
-
-func refreshForMutation(kind string) refreshScope {
-	switch kind {
-	case "restore", "restore-day", "delete", "delete-day":
-		return refreshWorklogs | refreshTrash | refreshIssues
-	case "add", "edit", "move":
-		return refreshWorklogs | refreshIssues
-	default:
-		return refreshWorkspace
 	}
 }
 
@@ -1459,14 +1174,12 @@ func formatDurationInput(seconds int) string {
 }
 
 func beginningOfDay(value time.Time, location *time.Location) time.Time {
-	local := value.In(location)
-	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
+	start, _ := worklogs.LocalDayStart(value.In(location), location)
+	return start
 }
 
 func weekBounds(date time.Time) (time.Time, time.Time) {
-	day := beginningOfDay(date, date.Location())
-	daysSinceMonday := (int(day.Weekday()) + 6) % 7
-	start := day.AddDate(0, 0, -daysSinceMonday)
+	start := worklogs.CivilWeekStart(date)
 	return start, start.AddDate(0, 0, 6)
 }
 

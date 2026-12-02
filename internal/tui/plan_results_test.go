@@ -58,7 +58,7 @@ func TestTrackedPlanResultsRemainVisibleAfterActivityAndReload(t *testing.T) {
 			if tc.err != nil && !errors.Is(tc.err, context.Canceled) && !strings.Contains(m.detailContent, tc.err.Error()) {
 				t.Fatal("actual fatal error missing")
 			}
-			next, _ = m.Update(planLoadResultMsg{generation: m.planGen, plan: plan})
+			next, _ = m.Update(planLoadResultMsg{generation: m.planDetailGen, plan: plan})
 			m = next.(model)
 			if m.detailTitle != tc.title || m.overlay != detailsOverlay {
 				t.Fatal("reload dismissed the result")

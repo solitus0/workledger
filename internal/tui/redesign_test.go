@@ -88,7 +88,7 @@ func TestFilteredRefreshRetainsMatchingIDAndModeReturnIsSafe(t *testing.T) {
 	m.openWorklogFilter()
 	m.worklogFilter.input.SetValue("WL-1234")
 	m.worklogFilter.editing = false
-	next, _ := m.Update(worklogResultMsg{generation: m.worklogGen, date: m.selectedDate, items: []worklogs.LocalWorklog{m.worklogs[1], m.worklogs[0]}})
+	next, _ := m.Update(loadedWorklogRows(m.worklogGen, m.selectedDate, []worklogs.LocalWorklog{m.worklogs[1], m.worklogs[0]}))
 	m = next.(model)
 	if m.worklogSelected != 1 || m.selectedWorklogID() != "row-1" {
 		t.Fatal("filtered refresh lost the matching ID")

@@ -9,25 +9,64 @@ import (
 	"github.com/solitus0/workledger/internal/worklogs"
 )
 
-func (m model) renderDayTimeline(previewRecords []worklogs.LocalWorklog, selectedID string) string {
-	timeline, _ := m.renderDayTimelineState(previewRecords, selectedID)
-	return timeline
-}
-
-func (m model) renderDayTimelineWidth(previewRecords []worklogs.LocalWorklog, selectedID string, width int) string {
-	timeline, _ := m.renderTimelineState(previewRecords, selectedID, width)
-	return timeline
-}
-
 type timelineVisibility struct {
-	lunch    bool
-	free     bool
-	overtime bool
-	selected bool
+	lunch, free, overtime, selected, proposed, conflict, outsideDate bool
 }
 
-func (m model) renderDayTimelineState(previewRecords []worklogs.LocalWorklog, selectedID string) (string, timelineVisibility) {
-	return m.renderTimelineState(previewRecords, selectedID, calculateLayout(m.width, m.height, false).workspace.width-2)
+type renderedTimeline struct {
+	bar, legend string
+}
+
+func (m model) renderTimeline(input timelineInput, width int, compact, hourlyOvertime bool) renderedTimeline {
+	plan, ok := buildTimelinePlan(input, m.timelineLayout(width, hourlyOvertime))
+	bar := m.muted("Workday unavailable")
+	if ok {
+		if compact {
+			bar = m.renderCompactTimeline(plan)
+		} else {
+			bar = m.renderTimelinePlan(plan, width)
+		}
+	}
+	return renderedTimeline{bar: bar, legend: m.renderLegendForTimeline(plan.visibility)}
+}
+
+func (m model) timelineLayout(width int, hourlyOvertime bool) timelineLayout {
+	framed := width >= 60 && calculateLayout(m.width, m.height, m.activityVisible()).workspace.height >= 23
+	return timelineLayout{width: width, framed: framed, hourlyOvertime: hourlyOvertime}
+}
+
+func workdayTimeline(schedule worklogs.ResolvedDaySchedule) timelineInput {
+	input := timelineInput{date: schedule.LocalDate, hours: schedule.Hours, quotaSeconds: schedule.Settings.DailyMinimumQuotaSeconds}
+	if lunch := schedule.Settings.Lunch; lunch != nil {
+		input.lunchLabel = "Lunch " + lunch.Start + "–" + lunch.End
+	}
+	return input
+}
+
+func (m model) selectedDayTimeline(proposed []worklogs.LocalWorklog, selectedID string) timelineInput {
+	input := workdayTimeline(m.selectedDaySchedule())
+	input.bookings = m.dayContext.TimelineWorklogs
+	if input.bookings == nil && m.worklogView != unassignedWorklogView {
+		input.bookings = m.worklogs
+	}
+	input.proposed = proposed
+	if selectedID != "" {
+		for index := range m.worklogs {
+			if m.worklogs[index].ID == selectedID {
+				input.selected = &m.worklogs[index]
+				break
+			}
+		}
+	}
+	if m.form != nil {
+		if day := m.form.previewDay; day != nil {
+			preview := workdayTimeline(day.ResolvedDaySchedule)
+			preview.bookings, preview.proposed = day.Bookings, proposed
+			return preview
+		}
+		input.conflict = m.form.previewConflict != ""
+	}
+	return input
 }
 
 // Timeline row ownership is explicit. The annotation layer cannot overwrite
@@ -39,14 +78,6 @@ const (
 	timelineBarHeight     = 3
 	timelineContentHeight = timelineBarRow + timelineBarHeight
 )
-
-func (m model) renderTimelineState(previewRecords []worklogs.LocalWorklog, selectedID string, width int) (string, timelineVisibility) {
-	plan, ok := m.buildTimelinePlan(previewRecords, selectedID, width)
-	if !ok {
-		return m.muted("Workday unavailable"), timelineVisibility{}
-	}
-	return m.renderTimelinePlan(plan, width), plan.visibility
-}
 
 func (m model) renderTimelinePlan(plan timelinePlan, width int) string {
 	content := m.timelineCanvas(plan).Render()
@@ -67,18 +98,29 @@ func (m model) timelineCanvas(plan timelinePlan) *lipgloss.Canvas {
 	}
 	canvas := lipgloss.NewCanvas(plan.scale.width, height)
 	layers := []*lipgloss.Layer{lipgloss.NewLayer(m.muted(plan.ruler)).Y(timelineRulerRow), lipgloss.NewLayer(m.renderTimelineBar(plan)).Y(timelineBarRow)}
-	if count := plan.selected.end - plan.selected.first; count > 0 {
-		marker := "▼"
-		if count > 1 {
-			marker = "┌" + strings.Repeat("─", count-2) + "┐"
-		}
-		layers = append(layers, lipgloss.NewLayer(m.paint(marker, m.colors.Focus)).X(plan.selected.first).Y(timelineSelectionRow))
+	if len(plan.selected) > 0 {
+		layers = append(layers, lipgloss.NewLayer(m.renderTimelineSelection(plan.selected)).Y(timelineSelectionRow))
 	}
 	if plan.lunchLabel != "" {
 		layers = append(layers, lipgloss.NewLayer(m.muted(plan.lunchLabel)).X(plan.lunchColumn).Y(timelineContentHeight))
 	}
 	canvas.Compose(lipgloss.NewCompositor(layers...))
 	return canvas
+}
+
+func (m model) renderTimelineSelection(spans []timelineSpan) string {
+	var row strings.Builder
+	end := 0
+	for _, span := range spans {
+		row.WriteString(strings.Repeat(" ", span.first-end))
+		marker := "▼"
+		if count := span.end - span.first; count > 1 {
+			marker = "┌" + strings.Repeat("─", count-2) + "┐"
+		}
+		row.WriteString(m.paint(marker, m.colors.Focus))
+		end = span.end
+	}
+	return row.String()
 }
 
 func (m model) renderTimelineBar(plan timelinePlan) string {
@@ -100,6 +142,8 @@ func (m model) renderTimelineBar(plan timelinePlan) string {
 			cells[index] = paintedCell{"░", m.colors.Proposed}
 		case timelineConflict:
 			cells[index] = paintedCell{"!", m.colors.Destructive}
+		case timelineOutsideDate:
+			cells[index] = paintedCell{"·", m.colors.Muted}
 		}
 	}
 	upper, band, lower := make([]string, barWidth), make([]string, barWidth), make([]string, barWidth)
@@ -107,6 +151,10 @@ func (m model) renderTimelineBar(plan timelinePlan) string {
 	lunchSharesBorder := false
 	for index, cell := range cells {
 		symbol := cell.symbol
+		if symbol == "·" {
+			upper[index], band[index], lower[index] = " ", m.paint(symbol, cell.color), " "
+			continue
+		}
 		switch cell.symbol {
 		case "free":
 			symbol = " "
@@ -190,22 +238,16 @@ type timelineLegendItem struct {
 	label  string
 }
 
-func (m model) renderTimelineLegend(previewRecords []worklogs.LocalWorklog, selectedID string) string {
-	return m.renderTimelineLegendWidth(previewRecords, selectedID, calculateLayout(m.width, m.height, false).workspace.width-2)
-}
-
-func (m model) renderTimelineLegendWidth(previewRecords []worklogs.LocalWorklog, selectedID string, width int) string {
+func (m model) renderLegendForTimeline(visibility timelineVisibility) string {
 	items := []timelineLegendItem{
 		{symbol: "█", color: m.colors.Information, label: "booked"},
 	}
-	plan, _ := m.buildTimelinePlan(previewRecords, selectedID, width)
-	visibility := plan.visibility
 	if visibility.selected {
 		items = append(items, timelineLegendItem{symbol: "┌─┐/▼", color: m.colors.Focus, label: "selected"})
 	}
-	if len(previewRecords) > 0 {
+	if visibility.proposed {
 		items = append(items, timelineLegendItem{symbol: "░", color: m.colors.Proposed, label: "proposed"})
-		if m.form != nil && m.form.previewConflict != "" {
+		if visibility.conflict {
 			items = append(items, timelineLegendItem{symbol: "!", color: m.colors.Destructive, label: "conflict"})
 		}
 	}
@@ -229,6 +271,9 @@ func (m model) appendBaseTimelineLegend(items []timelineLegendItem, visibility t
 	}
 	if visibility.free {
 		items = append(items, timelineLegendItem{symbol: "□", color: m.colors.Muted, label: "free"})
+	}
+	if visibility.outsideDate {
+		items = append(items, timelineLegendItem{symbol: "·", color: m.colors.Muted, label: "other date"})
 	}
 	return items
 }
@@ -258,27 +303,6 @@ func timelineLegendWidth(items []timelineLegendItem) int {
 	return width
 }
 
-func (m model) selectedTimelineInterval(id string, timelineStart, timelineEnd time.Time) (time.Time, time.Time, bool) {
-	if id == "" {
-		return time.Time{}, time.Time{}, false
-	}
-	for _, record := range m.worklogs {
-		if record.ID != id {
-			continue
-		}
-		start := record.StartedAtUTC.In(m.workspace.cfg.Location)
-		end := start.Add(time.Duration(record.DurationSeconds) * time.Second)
-		if start.Before(timelineStart) {
-			start = timelineStart
-		}
-		if end.After(timelineEnd) {
-			end = timelineEnd
-		}
-		return start, end, start.Before(end)
-	}
-	return time.Time{}, time.Time{}, false
-}
-
 func (m model) renderLegendItems(items []timelineLegendItem) string {
 	parts := make([]string, 0, len(items))
 	for _, item := range items {
@@ -287,54 +311,11 @@ func (m model) renderLegendItems(items []timelineLegendItem) string {
 	return strings.Join(parts, "  ")
 }
 
-func (m model) clockOnSelectedDay(value string) (time.Time, error) {
-	clock, err := time.ParseInLocation("15:04", value, m.workspace.cfg.Location)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return time.Date(m.selectedDate.Year(), m.selectedDate.Month(), m.selectedDate.Day(), clock.Hour(), clock.Minute(), 0, 0, m.workspace.cfg.Location), nil
-}
-
 func timelineEndLabel(selectedDate, value time.Time) string {
 	if value.Hour() == 0 && value.Minute() == 0 && !sameDay(selectedDate, value) {
 		return "24:00"
 	}
 	return value.Format("15:04")
-}
-
-func (m model) workdayBounds() (string, string) {
-	start, end := m.contextSettings.DayStart, m.contextSettings.DayEnd
-	if start == "" {
-		start = m.workspace.cfg.DayStart
-	}
-	if end == "" {
-		end = m.workspace.cfg.DayEnd
-	}
-	if start == "" {
-		start = "08:00"
-	}
-	if end == "" {
-		end = "17:00"
-	}
-	return start, end
-}
-
-func (m model) lunchAvailableForPlacement() bool {
-	return m.form != nil && !m.form.editing && m.form.placement != manualPlacement && m.form.noLunch
-}
-
-func (m model) inLunch(value time.Time) bool {
-	if m.lunchAvailableForPlacement() || m.contextSettings.Lunch == nil {
-		return false
-	}
-	start, startErr := time.ParseInLocation("15:04", m.contextSettings.Lunch.Start, value.Location())
-	end, endErr := time.ParseInLocation("15:04", m.contextSettings.Lunch.End, value.Location())
-	if startErr != nil || endErr != nil {
-		return false
-	}
-	start = time.Date(value.Year(), value.Month(), value.Day(), start.Hour(), start.Minute(), 0, 0, value.Location())
-	end = time.Date(value.Year(), value.Month(), value.Day(), end.Hour(), end.Minute(), 0, 0, value.Location())
-	return !value.Before(start) && value.Before(end)
 }
 
 func worklogAt(records []worklogs.LocalWorklog, value time.Time) *worklogs.LocalWorklog {
@@ -351,18 +332,10 @@ func worklogAt(records []worklogs.LocalWorklog, value time.Time) *worklogs.Local
 
 // Compact timelines retain the exact time scale and state patterns while
 // yielding the frame, lunch caption and unused selection row to the task.
-func (m model) renderCompactTimelineWidth(records []worklogs.LocalWorklog, selectedID string, width int) string {
-	plan, ok := m.buildTimelinePlan(records, selectedID, width)
-	if !ok {
-		return m.muted("Workday unavailable")
-	}
+func (m model) renderCompactTimeline(plan timelinePlan) string {
 	lines := []string{m.muted(plan.ruler)}
-	if plan.selected.end > plan.selected.first {
-		marker := "▼"
-		if n := plan.selected.end - plan.selected.first; n > 1 {
-			marker = "┌" + strings.Repeat("─", n-2) + "┐"
-		}
-		lines = append(lines, strings.Repeat(" ", plan.selected.first)+m.paint(marker, m.colors.Focus))
+	if len(plan.selected) > 0 {
+		lines = append(lines, m.renderTimelineSelection(plan.selected))
 	}
 	lines = append(lines, m.renderTimelineBar(plan))
 	return strings.Join(lines, "\n")

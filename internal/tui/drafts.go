@@ -46,7 +46,7 @@ func (m model) cancelDraft() (tea.Model, tea.Cmd) {
 	return m.closeDraft()
 }
 func (m model) closeDraft() (tea.Model, tea.Cmd) {
-	stale := m.reloadAfterForm || (m.form != nil && m.form.stale) || (m.presetForm != nil && m.presetForm.stale) || (m.issueForm != nil && m.issueForm.stale)
+	stale := (m.form != nil && m.form.stale) || (m.presetForm != nil && m.presetForm.stale) || (m.issueForm != nil && m.issueForm.stale)
 	m.clearWorklogDraft()
 	m.presetForm, m.issueForm, m.planForm = nil, nil, nil
 	m.presetFormError, m.issueFormError = "", ""
@@ -72,6 +72,8 @@ func (m model) savingLabel() string {
 		return "Saving issue assignments…"
 	case m.epicAssignment != nil && m.epicAssignment.saving:
 		return "Saving epic assignments…"
+	case m.scheduleForm != nil && m.scheduleForm.saving:
+		return "Saving day schedule…"
 	case m.move != nil && m.move.saving:
 		return "Saving position…"
 	}
