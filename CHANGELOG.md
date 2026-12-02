@@ -8,16 +8,28 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ## [Unreleased]
 
 ### Added
+- Daily schedule overrides for workday start, end, lunch, and quota. Use `worklogs schedule show` or `worklogs schedule set` with `--date YYYY-MM-DD`, or press `s` in TUI Worklogs Day, Week, or Month. Each field can inherit its default independently. See [daily schedules](docs/usage.md#override-a-daily-schedule).
 - `--json`, `--plain`, and `--preview`, structured command help, generated man pages, and PowerShell completion.
 - A config-free local ledger with platform and XDG paths, configuration provenance, and explicit live checks through `status check`.
+- `worklogs fit`, `worklogs fill`, `plan push`, and `plan pull` as direct commands. `--offline` blocks tracker access, and `--timeout` sets a deadline for context-aware work.
 - Named confirmation and exact deletion review for destructive pushes. A changed remote deletion set requires a new plan.
-- Review tokens for safe retries of automatic placement and relative shift.
+- Review tokens for safe retries of automatic placement and relative shift. Single-worklog deletion and batch issue metadata updates also support previews.
 
 ### Changed
+- **Upgrade required.** Run `workledger init` to add daily schedule storage to an existing ledger while preserving its worklogs.
 - **CLI migration.** Errors moved to stderr. Scripts should read the error envelope there and use `3` for auth or permission, `4` for missing resources, and `5` for conflicts or preconditions. Success JSON keeps its existing fields. Use `--version` for version and `-v` for verbosity.
 - Permanent trash clearing now requires `--confirm all-trash`. Use `--preview` to see the affected records.
 - Mixed adapter totals exit `6`. JSON mode suppresses progress so stderr has a single diagnostic on errors.
 - Bare `status` and `init` are local. Use `status check` for tracker connectivity and provide Clockify IDs explicitly during setup.
+- `worklogs context` reports each date’s effective schedule and quota. TUI Fit, Fill, and Move previews show the schedule and bookings used to calculate the proposed times. Week and Month report quota for weekends with a saved quota, including zero.
+- Lists and date-filtered mutations honor exact local-date membership across midnight clock rollbacks. Split filters expose `filters.effective.date_spans` in JSON. Reconcile and totals suggest a continuous range when the selected dates are split.
+
+### Fixed
+- When a concurrent booking takes the last slot, the TUI refreshes the placement preview and keeps the draft. Local saves preserve pending refreshes from other processes.
+- Saved-plan reviews refresh after external execution and stay selected across same-range reloads. Reconcile explains exact matches and no matching routes even when Activity is enabled.
+- Worklog updates and shifts validate against the state inside their write transaction. Pull applies record the successful attempt in the same commit as the local merge and preserve source timestamps in trash.
+- TUI keyboard input, paste, and Actions follow the active dialog.
+- Jira Cloud errors in totals stay short and omit upstream HTML pages.
 
 ## [0.1.13] - 2026-11-22
 
