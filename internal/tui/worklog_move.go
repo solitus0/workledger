@@ -156,9 +156,9 @@ func (m model) renderMove(width, height int) string {
 	}
 	// Render authoritative bookings without the source so its old slot is free.
 	timeline := m
-	timeline.worklogs = state.preview.Bookings
+	timeline.worklogs = state.preview.Day.Bookings
 	timeline.dayContext = worklogs.ContextDay{}
-	timeline.contextSettings = state.preview.Settings
+	timeline.contextSettings = state.preview.Day.Settings
 	proposed := source
 	proposed.StartedAtUTC = state.destination
 	lines = append(lines, "", timeline.renderDayTimelineWidth([]worklogs.LocalWorklog{proposed}, "", width-2), "", timeline.renderTimelineLegendWidth([]worklogs.LocalWorklog{proposed}, "", width-2))

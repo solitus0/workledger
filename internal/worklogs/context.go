@@ -2,19 +2,13 @@ package worklogs
 
 import (
 	"context"
-	"fmt"
+	"database/sql"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/solitus0/workledger/internal/config"
 	sqlitestore "github.com/solitus0/workledger/internal/store/sqlite"
-)
-
-const (
-	defaultContextDayStart = config.DefaultWorkdayStart
-	defaultContextDayEnd   = config.DefaultWorkdayEnd
 )
 
 type IssueMetadata struct {
@@ -61,26 +55,22 @@ type ContextInput struct {
 	DayEnd        string
 	Lunch         string
 	NoLunch       bool
+	// AllowInvalidSchedules keeps bookings visible for interactive schedule repair.
+	AllowInvalidSchedules bool
 }
 
 type ContextFilters struct {
-	From     *time.Time
-	To       *time.Time
-	Timezone string
-	Issues   []string
+	firstDate, lastDate time.Time
+	window              DateWindow
+	From                *time.Time
+	To                  *time.Time
+	Timezone            string
+	Issues              []string
 }
 
-type ContextLunch struct {
-	Start string
-	End   string
-}
-
-type ContextSettings struct {
-	Timezone                 string
-	DayStart                 string
-	DayEnd                   string
-	DailyMinimumQuotaSeconds int
-	Lunch                    *ContextLunch
+// DateQuerySpans returns the exact selected date spans for the context snapshot.
+func (filters ContextFilters) DateQuerySpans() []DateQuerySpan {
+	return filters.window.QuerySpans()
 }
 
 type ContextIssueHint struct {
@@ -102,6 +92,7 @@ type ContextCollision struct {
 }
 
 type ContextDay struct {
+	ResolvedDaySchedule
 	Date     string
 	Worklogs []LocalWorklog
 	// Complete occupancy for visual consumers, including work carried into this day.
@@ -140,16 +131,6 @@ type localInterval struct {
 	Start time.Time
 	End   time.Time
 	ID    string
-}
-
-type workdayWindow struct {
-	dayStartMinutes int
-	dayEndMinutes   int
-	lunchStart      *int
-	lunchEnd        *int
-	dayStart        string
-	dayEnd          string
-	lunch           *ContextLunch
 }
 
 func (s *Service) ListIssueMetadata(ctx context.Context, issueKeys []string) ([]IssueMetadata, error) {
@@ -239,14 +220,21 @@ func (s *Service) Context(ctx context.Context, cfg config.EffectiveConfig, input
 		return ContextResult{}, err
 	}
 
-	window, err := normalizeWorkdayWindow(cfg, input)
+	flags := scheduleFlags{dayStart: input.DayStart, dayEnd: input.DayEnd, lunch: input.Lunch, noLunch: input.NoLunch}
+	snapshot, err := s.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return ContextResult{}, err
 	}
-
-	selectedDates := selectedContextDates(filters.From, filters.To, cfg.Location)
-	active, err := s.listActiveOverlappingWithQueryer(ctx, filters.From.UTC(), filters.To.UTC().Add(time.Second), s.store.DB())
+	defer snapshot.Rollback()
+	schedule, err := loadScheduledRange(ctx, snapshot, cfg, filters.firstDate, filters.lastDate, flags, input.AllowInvalidSchedules)
 	if err != nil {
+		return ContextResult{}, err
+	}
+	active, err := listActiveOverlappingSpans(ctx, filters.window.spans, snapshot)
+	if err != nil {
+		return ContextResult{}, err
+	}
+	if err := snapshot.Commit(); err != nil {
 		return ContextResult{}, err
 	}
 
@@ -260,14 +248,8 @@ func (s *Service) Context(ctx context.Context, cfg config.EffectiveConfig, input
 	}
 
 	result := ContextResult{
-		Filters: filters,
-		Settings: ContextSettings{
-			Timezone:                 filters.Timezone,
-			DayStart:                 window.dayStart,
-			DayEnd:                   window.dayEnd,
-			DailyMinimumQuotaSeconds: cfg.DailyMinimumQuotaSeconds,
-			Lunch:                    window.lunch,
-		},
+		Filters:  filters,
+		Settings: schedule.defaults,
 		Metadata: metadata,
 	}
 	result.Planning.IssueOrder = append(result.Planning.IssueOrder, filters.Issues...)
@@ -283,11 +265,11 @@ func (s *Service) Context(ctx context.Context, cfg config.EffectiveConfig, input
 		})
 	}
 
-	days := make([]ContextDay, 0, len(selectedDates))
-	for _, selectedDate := range selectedDates {
+	days := make([]ContextDay, 0, len(schedule.days))
+	for _, scheduled := range schedule.days {
+		selectedDate := scheduled.LocalDate
 		analysis := AnalyzeDayIntervals(selectedDate, active)
 		worklogsForDay := make([]LocalWorklog, 0)
-		timelineWorklogs := make([]LocalWorklog, 0, len(analysis.overlapping))
 		year, month, dayOfMonth := selectedDate.Date()
 		for _, item := range active {
 			startYear, startMonth, startDay := item.StartedAtUTC.In(cfg.Location).Date()
@@ -295,22 +277,23 @@ func (s *Service) Context(ctx context.Context, cfg config.EffectiveConfig, input
 				worklogsForDay = append(worklogsForDay, item)
 			}
 		}
-		for _, index := range analysis.overlapping {
-			timelineWorklogs = append(timelineWorklogs, active[index])
-		}
 		bookedSeconds := analysis.BookedSeconds()
 		collisions := buildCollisions(sortIntervals(analysis.intervals))
-		freeSlots := buildFreeSlots(selectedDate, cfg.Location, window, analysis.intervals)
-		untilQuotaSeconds := cfg.DailyMinimumQuotaSeconds - bookedSeconds
+		var freeSlots []ContextFreeSlot
+		if scheduled.ScheduleIssue == nil {
+			freeSlots = analysis.freeSlotsUntil(scheduled.Hours, scheduled.Hours.End)
+		}
+		untilQuotaSeconds := scheduled.Settings.DailyMinimumQuotaSeconds - bookedSeconds
 
 		day := ContextDay{
-			Date:              selectedDate.Format("2006-01-02"),
-			Worklogs:          worklogsForDay,
-			TimelineWorklogs:  timelineWorklogs,
-			BookedSeconds:     bookedSeconds,
-			UntilQuotaSeconds: untilQuotaSeconds,
-			FreeSlots:         freeSlots,
-			Collisions:        collisions,
+			ResolvedDaySchedule: scheduled,
+			Date:                selectedDate.Format(time.DateOnly),
+			Worklogs:            worklogsForDay,
+			TimelineWorklogs:    analysis.overlappingWorklogs(active),
+			BookedSeconds:       bookedSeconds,
+			UntilQuotaSeconds:   untilQuotaSeconds,
+			FreeSlots:           freeSlots,
+			Collisions:          collisions,
 		}
 		days = append(days, day)
 
@@ -330,7 +313,7 @@ func normalizeContextFilters(cfg config.EffectiveConfig, input ContextInput) (Co
 }
 
 func normalizeContextFiltersAt(cfg config.EffectiveConfig, input ContextInput, now func() time.Time) (ContextFilters, error) {
-	from, to, err := ResolveDateWindowSelectionAt(cfg, DateWindowSelection{
+	first, last, err := selectedCivilRange(cfg.Location, DateWindowSelection{
 		Today:         input.Today,
 		Yesterday:     input.Yesterday,
 		Tomorrow:      input.Tomorrow,
@@ -354,12 +337,7 @@ func normalizeContextFiltersAt(cfg config.EffectiveConfig, input ContextInput, n
 		return ContextFilters{}, ValidationError{Issues: []ValidationIssue{{Field: "date", Message: err.Error()}}}
 	}
 
-	filters := ContextFilters{}
-	if cfg.LocalTimezoneConfig != nil {
-		filters.Timezone = *cfg.LocalTimezoneConfig
-	} else {
-		filters.Timezone = cfg.Location.String()
-	}
+	filters := ContextFilters{Timezone: scheduleTimezone(cfg)}
 
 	for _, issueKey := range input.Issues {
 		if !issueKeyPattern.MatchString(issueKey) {
@@ -368,126 +346,33 @@ func normalizeContextFiltersAt(cfg config.EffectiveConfig, input ContextInput, n
 		filters.Issues = append(filters.Issues, issueKey)
 	}
 
-	if from == nil || to == nil {
-		current := now().In(cfg.Location)
-		start, end := dayBounds(current, cfg.Location)
-		filters.From = &start
-		filters.To = &end
-		return filters, nil
+	if first == nil || last == nil {
+		today := CivilDate(now().In(cfg.Location))
+		first, last = &today, &today
 	}
-	filters.From = from
-	filters.To = to
+	window, err := LocalDateWindow(*first, *last, cfg.Location)
+	if err != nil {
+		return ContextFilters{}, ValidationError{Issues: []ValidationIssue{{Field: "date", Message: err.Error()}}}
+	}
+	filters.From, filters.To = window.InclusiveBounds()
+	filters.firstDate, filters.lastDate = *first, *last
+	filters.window = window
 
 	return filters, nil
 }
 
-func normalizeWorkdayWindow(cfg config.EffectiveConfig, input ContextInput) (workdayWindow, error) {
-	startValue := defaultContextDayStart
-	if strings.TrimSpace(cfg.DayStart) != "" {
-		startValue = strings.TrimSpace(cfg.DayStart)
+func (day DayIntervals) freeSlotsUntil(hours WorkdayHours, end time.Time) []ContextFreeSlot {
+	var base []localInterval
+	for _, span := range day.spans {
+		if portion, ok := span.intersect(hours.Start, end); ok {
+			base = append(base, localInterval{Start: portion.Start, End: portion.End})
+		}
 	}
-	if input.DayStart != "" {
-		startValue = input.DayStart
-	}
-	endValue := defaultContextDayEnd
-	if strings.TrimSpace(cfg.DayEnd) != "" {
-		endValue = strings.TrimSpace(cfg.DayEnd)
-	}
-	if input.DayEnd != "" {
-		endValue = input.DayEnd
+	if !hours.LunchStart.IsZero() {
+		base = subtractIntervalSet(base, localInterval{Start: hours.LunchStart, End: hours.LunchEnd})
 	}
 
-	startMinutes, err := parseClockMinutes(startValue)
-	if err != nil {
-		return workdayWindow{}, ValidationError{Issues: []ValidationIssue{{Field: "day_start", Message: err.Error()}}}
-	}
-	endMinutes, err := parseClockMinutes(endValue)
-	if err != nil {
-		return workdayWindow{}, ValidationError{Issues: []ValidationIssue{{Field: "day_end", Message: err.Error()}}}
-	}
-	if startMinutes >= endMinutes {
-		return workdayWindow{}, ValidationError{Issues: []ValidationIssue{{Field: "day", Message: "day_start must be earlier than day_end"}}}
-	}
-
-	if input.NoLunch && input.Lunch != "" {
-		return workdayWindow{}, ValidationError{Issues: []ValidationIssue{{Field: "lunch", Message: "lunch and no_lunch are mutually exclusive"}}}
-	}
-
-	window := workdayWindow{
-		dayStartMinutes: startMinutes,
-		dayEndMinutes:   endMinutes,
-		dayStart:        startValue,
-		dayEnd:          endValue,
-	}
-	if input.NoLunch {
-		return window, nil
-	}
-
-	lunchValue := cfg.DailyLunch
-	if input.Lunch != "" {
-		lunchValue = input.Lunch
-	}
-	if err := config.ValidateDailyLunchWindow(strings.TrimSpace(lunchValue)); err != nil {
-		return workdayWindow{}, ValidationError{Issues: []ValidationIssue{{Field: "lunch", Message: err.Error()}}}
-	}
-
-	parts := strings.Split(strings.TrimSpace(lunchValue), "-")
-	lunchStart, err := parseClockMinutes(strings.TrimSpace(parts[0]))
-	if err != nil {
-		return workdayWindow{}, ValidationError{Issues: []ValidationIssue{{Field: "lunch", Message: err.Error()}}}
-	}
-	lunchEnd, err := parseClockMinutes(strings.TrimSpace(parts[1]))
-	if err != nil {
-		return workdayWindow{}, ValidationError{Issues: []ValidationIssue{{Field: "lunch", Message: err.Error()}}}
-	}
-	if lunchStart <= startMinutes || lunchEnd >= endMinutes {
-		return workdayWindow{}, ValidationError{Issues: []ValidationIssue{{Field: "lunch", Message: "lunch must fit strictly inside the effective workday"}}}
-	}
-
-	window.lunchStart = &lunchStart
-	window.lunchEnd = &lunchEnd
-	window.lunch = &ContextLunch{
-		Start: strings.TrimSpace(parts[0]),
-		End:   strings.TrimSpace(parts[1]),
-	}
-	return window, nil
-}
-
-func parseClockMinutes(value string) (int, error) {
-	var hour, minute int
-	if _, err := fmt.Sscanf(value, "%02d:%02d", &hour, &minute); err != nil {
-		return 0, fmt.Errorf("%s", timeClockFormatMessage)
-	}
-	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
-		return 0, fmt.Errorf("%s", timeClockFormatMessage)
-	}
-	return hour*60 + minute, nil
-}
-
-func selectedContextDates(from, to *time.Time, location *time.Location) []time.Time {
-	dates := make([]time.Time, 0)
-	start := time.Date(from.In(location).Year(), from.In(location).Month(), from.In(location).Day(), 0, 0, 0, 0, location)
-	end := time.Date(to.In(location).Year(), to.In(location).Month(), to.In(location).Day(), 0, 0, 0, 0, location)
-	for cursor := start; !cursor.After(end); cursor = cursor.AddDate(0, 0, 1) {
-		dates = append(dates, cursor)
-	}
-	return dates
-}
-
-func buildFreeSlots(selectedDate time.Time, location *time.Location, window workdayWindow, occupied []localInterval) []ContextFreeSlot {
-	return freeSlotsUntil(selectedDate, location, window, applyClock(selectedDate, location, window.dayEndMinutes), occupied)
-}
-
-func freeSlotsUntil(selectedDate time.Time, location *time.Location, window workdayWindow, end time.Time, occupied []localInterval) []ContextFreeSlot {
-	base := []localInterval{{Start: applyClock(selectedDate, location, window.dayStartMinutes), End: end}}
-	if window.lunchStart != nil && window.lunchEnd != nil {
-		base = subtractIntervalSet(base, localInterval{
-			Start: applyClock(selectedDate, location, *window.lunchStart),
-			End:   applyClock(selectedDate, location, *window.lunchEnd),
-		})
-	}
-
-	mergedOccupied := mergeIntervals(occupied)
+	mergedOccupied := mergeIntervals(day.intervals)
 	for _, item := range mergedOccupied {
 		base = subtractIntervalSet(base, item)
 	}
@@ -598,10 +483,6 @@ func sortIntervals(items []localInterval) []localInterval {
 		return sorted[i].Start.Before(sorted[j].Start)
 	})
 	return sorted
-}
-
-func applyClock(day time.Time, location *time.Location, minutes int) time.Time {
-	return time.Date(day.Year(), day.Month(), day.Day(), minutes/60, minutes%60, 0, 0, location)
 }
 
 func dedupeTimes(items []time.Time) []time.Time {

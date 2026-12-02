@@ -23,7 +23,7 @@ func moveTestModel(t *testing.T) (model, *fakeWorklogState) {
 	source := worklogs.LocalWorklog{ID: "selected", IssueKey: "ITO-4807", StartedAtUTC: time.Date(2026, 5, 21, 11, 0, 0, 0, time.UTC), DurationSeconds: 3600, Revision: 3}
 	m.worklogs = []worklogs.LocalWorklog{source}
 	state := worklogState(ws)
-	state.movePreview = worklogs.MovePreview{Source: source, Positions: []time.Time{source.StartedAtUTC, source.StartedAtUTC.Add(4 * time.Hour), source.StartedAtUTC.Add(5 * time.Hour)}, Settings: worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}}
+	state.movePreview = worklogs.MovePreview{Source: source, Positions: []time.Time{source.StartedAtUTC, source.StartedAtUTC.Add(4 * time.Hour), source.StartedAtUTC.Add(5 * time.Hour)}, Day: worklogs.PlacementDay{ResolvedDaySchedule: worklogs.ResolvedDaySchedule{Settings: worklogs.ContextSettings{DayStart: "08:00", DayEnd: "17:00"}}}}
 	state.context.Days = []worklogs.ContextDay{{Date: "2026-05-21", Worklogs: m.worklogs}}
 	return m, state
 }

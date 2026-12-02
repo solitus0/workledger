@@ -49,7 +49,7 @@ func TestTimelineResolutionAcrossBrowsingAndPlacementWindows(t *testing.T) {
 					case "Edit":
 						m.openEditForm(record)
 					case "Move":
-						m.move = &moveState{preview: worklogs.MovePreview{Source: record, Settings: m.contextSettings}, destination: record.StartedAtUTC}
+						m.move = &moveState{preview: worklogs.MovePreview{Source: record, Day: worklogs.PlacementDay{ResolvedDaySchedule: worklogs.ResolvedDaySchedule{Settings: m.contextSettings}}}, destination: record.StartedAtUTC}
 					}
 					raw := m.render()
 					if deps.noColor && strings.Contains(raw, "\x1b") {

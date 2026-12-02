@@ -7,25 +7,62 @@ import (
 
 // DayIntervals describes the portions of worklogs inside a local calendar day.
 type DayIntervals struct {
+	spans       []DateSpan
 	intervals   []localInterval
 	overlapping []int
 	booked      int
 }
 
 func AnalyzeDayIntervals(day time.Time, records []LocalWorklog) DayIntervals {
-	dayStart := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location())
-	dayEnd := dayStart.AddDate(0, 0, 1)
-	var result DayIntervals
+	result := DayIntervals{spans: LocalDateSpans(day, day, day.Location())}
 	for index, record := range records {
-		start := maxTime(record.StartedAtUTC.In(day.Location()), dayStart)
-		end := minTime(worklogEnd(record).In(day.Location()), dayEnd)
-		if start.Before(end) {
-			result.intervals = append(result.intervals, localInterval{Start: start, End: end, ID: record.ID})
+		started := record.StartedAtUTC.In(day.Location())
+		ended := worklogEnd(record).In(day.Location())
+		firstInterval := len(result.intervals)
+		for _, span := range result.spans {
+			portion, ok := span.intersect(started, ended)
+			if !ok {
+				continue
+			}
+			result.intervals = append(result.intervals, localInterval{Start: portion.Start, End: portion.End, ID: record.ID})
+			result.booked += int(portion.End.Sub(portion.Start) / time.Second)
+		}
+		if len(result.intervals) > firstInterval {
 			result.overlapping = append(result.overlapping, index)
-			result.booked += int(end.Sub(start) / time.Second)
 		}
 	}
 	return result
+}
+
+func (day DayIntervals) overlappingWorklogs(records []LocalWorklog) []LocalWorklog {
+	items := make([]LocalWorklog, 0, len(day.overlapping))
+	for _, index := range day.overlapping {
+		items = append(items, records[index])
+	}
+	return items
+}
+
+// ContainsInstant reports whether the instant belongs to the analyzed date.
+func (day DayIntervals) ContainsInstant(instant time.Time) bool {
+	return slices.ContainsFunc(day.spans, func(span DateSpan) bool {
+		return !instant.Before(span.Start) && instant.Before(span.End)
+	})
+}
+
+// Clip returns the portions of a half-open interval that belong to the date.
+func (day DayIntervals) Clip(start, end time.Time) []DateSpan {
+	var portions []DateSpan
+	for _, span := range day.spans {
+		if portion, ok := span.intersect(start, end); ok {
+			portions = append(portions, portion)
+		}
+	}
+	return portions
+}
+
+func (span DateSpan) intersect(start, end time.Time) (DateSpan, bool) {
+	portion := DateSpan{Start: maxTime(start, span.Start), End: minTime(end, span.End)}
+	return portion, portion.Start.Before(portion.End)
 }
 
 // BookedSeconds sums elapsed time, counting each overlapping worklog.

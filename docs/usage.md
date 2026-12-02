@@ -33,6 +33,18 @@ In Worklogs Day view, press `M` to preview moving the selected entry. Up/down se
 
 [Placement illustration](images/fill_v_fit.png)
 
+## Override a daily schedule
+
+Use a date override when one workday starts late, ends early, has a different lunch, or has a different quota. Each field inherits its YAML default until you save an override for that field.
+
+```sh
+workledger worklogs schedule show --date 2026-12-02
+workledger worklogs schedule set --date 2026-12-02 --day-start 10:00 --day-end 16:00 --lunch 13:00-13:30 --quota 5h
+workledger worklogs schedule set --date 2026-12-02 --clear-lunch --quota 4h
+```
+
+Use `--no-lunch` to leave lunch unreserved, `--clear-*` to restore one field’s YAML default, or `--clear-all` to restore every default for the date. If the saved boundaries exclude inherited lunch, no lunch is reserved. A quota of `0h` marks the target met with no work logged, while automatic placement can still use the day’s free slots.
+
 ## Work before an issue exists
 
 Capture an unassigned activity now and choose an issue later:

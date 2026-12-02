@@ -197,9 +197,10 @@ type PlacementExpectation struct {
 }
 
 type AddResult struct {
-	DryRun      bool
-	Records     []LocalWorklog
-	ReviewToken string
+	DryRun       bool
+	Records      []LocalWorklog
+	ReviewToken  string
+	PlacementDay *PlacementDay // Occupancy for a single-date automatic preview.
 }
 
 type PatchInput struct {
@@ -247,9 +248,17 @@ type RecordView struct {
 }
 
 type ValidationError struct {
-	Issues   []ValidationIssue
-	Conflict *ConflictDetail
+	Issues                []ValidationIssue
+	Conflict              *ConflictDetail
+	PlacementAvailability PlacementAvailability
 }
+
+type PlacementAvailability uint8
+
+const (
+	PlacementUnavailable PlacementAvailability = iota + 1
+	PlacementAvailableWithLaterStart
+)
 
 func (e ValidationError) Error() string {
 	if e.Conflict != nil {
@@ -354,12 +363,14 @@ func (s *Service) ActiveIssueTotalSeconds(ctx context.Context, issueKey string) 
 }
 
 func (s *Service) PreviewAdd(ctx context.Context, cfg config.EffectiveConfig, input AddInput) (AddResult, error) {
-	result, err := s.prepareAdd(ctx, cfg, input)
+	snapshot, err := s.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return AddResult{}, err
 	}
-	result.DryRun = true
-	return result, nil
+	defer snapshot.Rollback()
+	result, err := s.prepareAddWithQueryer(ctx, cfg, input, snapshot, true)
+	result.DryRun = err == nil
+	return result, err
 }
 
 func (s *Service) Add(ctx context.Context, cfg config.EffectiveConfig, input AddInput) (AddResult, error) {
@@ -378,7 +389,7 @@ func (s *Service) Add(ctx context.Context, cfg config.EffectiveConfig, input Add
 // AddInImmediateTransaction validates and inserts worklogs on a connection
 // whose caller owns an active SQLite immediate transaction.
 func (s *Service) AddInImmediateTransaction(ctx context.Context, cfg config.EffectiveConfig, input AddInput, conn *sql.Conn) (AddResult, error) {
-	result, err := s.prepareAddWithQueryer(ctx, cfg, input, conn)
+	result, err := s.prepareAddWithQueryer(ctx, cfg, input, conn, false)
 	if err != nil {
 		return AddResult{}, err
 	}
@@ -396,48 +407,44 @@ func (s *Service) AddInImmediateTransaction(ctx context.Context, cfg config.Effe
 	return result, nil
 }
 
-func (s *Service) prepareAdd(ctx context.Context, cfg config.EffectiveConfig, input AddInput) (AddResult, error) {
-	return s.prepareAddWithQueryer(ctx, cfg, input, s.store.DB())
-}
-
 type sqlQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func (s *Service) prepareAddWithQueryer(ctx context.Context, cfg config.EffectiveConfig, input AddInput, queryer sqlQueryer) (AddResult, error) {
+func (s *Service) prepareAddWithQueryer(ctx context.Context, cfg config.EffectiveConfig, input AddInput, queryer sqlQueryer, preview bool) (AddResult, error) {
 	if err := validateMetadata(input.Metadata, "metadata"); err != nil {
 		return AddResult{}, err
 	}
-	candidates, err := s.prepareAddCandidates(ctx, cfg, input, queryer)
+	result, err := s.prepareAddCandidates(ctx, cfg, input, queryer, preview)
 	if err != nil {
-		return AddResult{}, err
+		return result, err
 	}
-	if err := s.validateCandidates(ctx, queryer, candidates, cfg.Location, input.Force, allConflicts); err != nil {
-		return AddResult{}, err
+	if err := s.validateCandidates(ctx, queryer, result.Records, cfg.Location, input.Force, allConflicts); err != nil {
+		result.Records = nil
+		return result, err
 	}
-	for i := range candidates {
-		candidates[i].Metadata = input.Metadata
+	for i := range result.Records {
+		result.Records[i].Metadata = input.Metadata
 	}
-	result := AddResult{Records: candidates}
 	if input.Fit || input.Fill {
-		result.ReviewToken = reviewToken(candidates, 0)
+		result.ReviewToken = reviewToken(result.Records, 0)
 	}
 	return result, nil
 }
 
-func (s *Service) prepareAddCandidates(ctx context.Context, cfg config.EffectiveConfig, input AddInput, queryer sqlQueryer) ([]LocalWorklog, error) {
+func (s *Service) prepareAddCandidates(ctx context.Context, cfg config.EffectiveConfig, input AddInput, queryer sqlQueryer, preview bool) (AddResult, error) {
 	if input.Overtime && !input.Fit && !input.Fill {
-		return nil, ValidationError{Issues: []ValidationIssue{{Field: "placement", Message: "overtime requires fit or fill"}}}
+		return AddResult{}, ValidationError{Issues: []ValidationIssue{{Field: "placement", Message: "overtime requires fit or fill"}}}
 	}
 	if placementCount(input) != 1 {
-		return nil, ValidationError{Issues: []ValidationIssue{{Field: "placement", Message: "provide exactly one of started, started_utc, fit, or fill"}}}
+		return AddResult{}, ValidationError{Issues: []ValidationIssue{{Field: "placement", Message: "provide exactly one of started, started_utc, fit, or fill"}}}
 	}
 	if input.Fit || input.Fill {
-		return s.prepareAutomaticAddCandidates(ctx, cfg, input, queryer)
+		return s.prepareAutomaticAddCandidates(ctx, cfg, input, queryer, preview)
 	}
 
 	if hasAutomaticPlacementOnlyAddFlags(input) {
-		return nil, ValidationError{Issues: []ValidationIssue{{Field: "placement", Message: "date-window and workday flags require fit or fill"}}}
+		return AddResult{}, ValidationError{Issues: []ValidationIssue{{Field: "placement", Message: "date-window and workday flags require fit or fill"}}}
 	}
 
 	candidate, err := buildCandidate(cfg, AddCandidateInput{
@@ -448,16 +455,16 @@ func (s *Service) prepareAddCandidates(ctx context.Context, cfg config.Effective
 		Description: input.Description,
 	})
 	if err != nil {
-		return nil, err
+		return AddResult{}, err
 	}
 
-	return []LocalWorklog{candidate}, nil
+	return AddResult{Records: []LocalWorklog{candidate}}, nil
 }
 
-func (s *Service) prepareAutomaticAddCandidates(ctx context.Context, cfg config.EffectiveConfig, input AddInput, queryer sqlQueryer) ([]LocalWorklog, error) {
+func (s *Service) prepareAutomaticAddCandidates(ctx context.Context, cfg config.EffectiveConfig, input AddInput, queryer sqlQueryer, preview bool) (AddResult, error) {
 	candidateBase, err := buildAddBaseCandidate(cfg, input.IssueKey, input.Duration, input.Description)
 	if err != nil {
-		return nil, err
+		return AddResult{}, err
 	}
 
 	filters, err := normalizeContextFiltersAt(cfg, ContextInput{
@@ -481,32 +488,46 @@ func (s *Service) prepareAutomaticAddCandidates(ctx context.Context, cfg config.
 		WeekOffsetSet: input.WeekOffsetSet,
 	}, s.now)
 	if err != nil {
-		return nil, err
+		return AddResult{}, err
 	}
-	window, err := normalizeWorkdayWindow(cfg, ContextInput{
-		DayStart: input.DayStart,
-		DayEnd:   input.DayEnd,
-		Lunch:    input.Lunch,
-		NoLunch:  input.NoLunch,
-	})
+	flags := scheduleFlags{dayStart: input.DayStart, dayEnd: input.DayEnd, lunch: input.Lunch, noLunch: input.NoLunch}
+	includeDay := preview && filters.firstDate.Equal(filters.lastDate)
+	schedule, err := loadScheduledRange(ctx, queryer, cfg, filters.firstDate, filters.lastDate, flags, includeDay)
 	if err != nil {
-		return nil, err
+		if len(input.ExpectedPlacement) != 0 && errors.Is(err, ErrValidation) {
+			return AddResult{}, fmt.Errorf("%w: %w", ErrPlacementChanged, err)
+		}
+		return AddResult{}, err
 	}
 
-	active, err := s.listActiveOverlappingWithQueryer(ctx, filters.From.UTC(), filters.To.UTC().Add(time.Second), queryer)
+	active, err := listActiveOverlappingSpans(ctx, filters.window.spans, queryer)
 	if err != nil {
-		return nil, err
+		return AddResult{}, err
 	}
 
-	selectedDates := selectedContextDates(filters.From, filters.To, cfg.Location)
-	plan := buildAutomaticAddPlan(cfg, selectedDates, window, active, candidateBase, input.Fit, input.Overtime)
-	if len(plan) > 0 {
-		return plan, nil
+	var result AddResult
+	if includeDay {
+		day := schedule.days[0]
+		analysis := AnalyzeDayIntervals(day.LocalDate, active)
+		result.PlacementDay = &PlacementDay{
+			ResolvedDaySchedule: day,
+			Bookings:            analysis.overlappingWorklogs(active),
+			BookedSeconds:       analysis.BookedSeconds(),
+		}
+		if day.ScheduleIssue != nil {
+			return result, ValidationError{Issues: []ValidationIssue{*day.ScheduleIssue}}
+		}
 	}
-	if !input.Overtime && len(buildAutomaticAddPlan(cfg, selectedDates, window, active, candidateBase, input.Fit, true)) > 0 {
-		return nil, noAutomaticPlacementError(true)
+	result.Records = buildAutomaticAddPlan(cfg, schedule.days, active, candidateBase, input.Fit, input.Overtime)
+	if len(result.Records) > 0 {
+		return result, nil
 	}
-	return nil, noAutomaticPlacementError(false)
+	overtimeWouldSucceed := !input.Overtime && len(buildAutomaticAddPlan(cfg, schedule.days, active, candidateBase, input.Fit, true)) > 0
+	err = noAutomaticPlacementError(overtimeWouldSucceed)
+	if len(input.ExpectedPlacement) != 0 {
+		err = fmt.Errorf("%w: %w", ErrPlacementChanged, err)
+	}
+	return result, err
 }
 
 func (patch PatchInput) changesCanonicalFields() bool {
@@ -1366,12 +1387,6 @@ func semanticWeekday(value string) (time.Weekday, bool) {
 	}
 }
 
-func dayBounds(date time.Time, location *time.Location) (time.Time, time.Time) {
-	start := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, location)
-	end := time.Date(date.Year(), date.Month(), date.Day(), 23, 59, 59, 0, location)
-	return start, end
-}
-
 func weekdayOffsetFromMonday(weekday time.Weekday) int {
 	if weekday == time.Sunday {
 		return 6
@@ -1402,20 +1417,20 @@ func normalizeDescription(value string) (string, error) {
 	return normalized, nil
 }
 
-func buildAutomaticAddPlan(cfg config.EffectiveConfig, selectedDates []time.Time, window workdayWindow, active []LocalWorklog, base LocalWorklog, fit bool, overtime bool) []LocalWorklog {
+func buildAutomaticAddPlan(cfg config.EffectiveConfig, days []ResolvedDaySchedule, active []LocalWorklog, base LocalWorklog, fit bool, overtime bool) []LocalWorklog {
 	if fit {
-		for _, selectedDate := range selectedDates {
-			if plan := buildFitPlanForDate(cfg, selectedDate, window, active, base, overtime); len(plan) > 0 {
+		for _, day := range days {
+			if plan := buildFitPlanForDate(day, active, base, overtime); len(plan) > 0 {
 				return plan
 			}
 		}
 		return nil
 	}
-	return buildFillPlanAcrossDates(cfg, selectedDates, window, active, base, overtime)
+	return buildFillPlanAcrossDates(cfg, days, active, base, overtime)
 }
 
-func buildFitPlanForDate(cfg config.EffectiveConfig, selectedDate time.Time, window workdayWindow, active []LocalWorklog, base LocalWorklog, overtime bool) []LocalWorklog {
-	freeSlots := buildAddPlacementFreeSlots(cfg, selectedDate, window, active, overtime)
+func buildFitPlanForDate(day ResolvedDaySchedule, active []LocalWorklog, base LocalWorklog, overtime bool) []LocalWorklog {
+	freeSlots := buildAddPlacementFreeSlots(day, active, overtime)
 	for _, slot := range freeSlots {
 		if slot.DurationSeconds < base.DurationSeconds {
 			continue
@@ -1430,11 +1445,11 @@ func buildFitPlanForDate(cfg config.EffectiveConfig, selectedDate time.Time, win
 	return nil
 }
 
-func buildFillPlanAcrossDates(cfg config.EffectiveConfig, selectedDates []time.Time, window workdayWindow, active []LocalWorklog, base LocalWorklog, overtime bool) []LocalWorklog {
+func buildFillPlanAcrossDates(cfg config.EffectiveConfig, days []ResolvedDaySchedule, active []LocalWorklog, base LocalWorklog, overtime bool) []LocalWorklog {
 	minimumDuration := minuteMinimum(cfg.MinimumDurationSeconds)
 	slots := make([]ContextFreeSlot, 0)
-	for _, selectedDate := range selectedDates {
-		slots = append(slots, buildAddPlacementFreeSlots(cfg, selectedDate, window, active, overtime)...)
+	for _, day := range days {
+		slots = append(slots, buildAddPlacementFreeSlots(day, active, overtime)...)
 	}
 	if totalSlotDuration(slots) < base.DurationSeconds {
 		return nil
@@ -1507,18 +1522,16 @@ func placementMatches(records []LocalWorklog, expected []PlacementExpectation) b
 	return true
 }
 
-func buildAddPlacementFreeSlots(cfg config.EffectiveConfig, selectedDate time.Time, window workdayWindow, active []LocalWorklog, overtime bool) []ContextFreeSlot {
-	day := time.Date(selectedDate.Year(), selectedDate.Month(), selectedDate.Day(), 0, 0, 0, 0, cfg.Location)
-	analysis := AnalyzeDayIntervals(day, active)
-	slots := freeSlotsUntil(day, cfg.Location, window, day.AddDate(0, 0, 1), analysis.intervals)
+func buildAddPlacementFreeSlots(day ResolvedDaySchedule, active []LocalWorklog, overtime bool) []ContextFreeSlot {
+	analysis := AnalyzeDayIntervals(day.LocalDate, active)
+	slots := analysis.freeSlotsUntil(day.Hours, analysis.spans[len(analysis.spans)-1].End)
 	if overtime {
 		return slots
 	}
 
 	// A slot may extend past the workday. Regular placement filters only its start.
-	workdayEnd := applyClock(day, cfg.Location, window.dayEndMinutes)
 	end := 0
-	for end < len(slots) && slots[end].Start.Before(workdayEnd) {
+	for end < len(slots) && slots[end].Start.Before(day.Hours.End) {
 		end++
 	}
 	return slots[:end]
@@ -1526,10 +1539,15 @@ func buildAddPlacementFreeSlots(cfg config.EffectiveConfig, selectedDate time.Ti
 
 func noAutomaticPlacementError(overtimeWouldSucceed bool) error {
 	message := "no free slot available in the current time window"
+	availability := PlacementUnavailable
 	if overtimeWouldSucceed {
 		message += "; use --overtime to allow placement starting at or after day_end"
+		availability = PlacementAvailableWithLaterStart
 	}
-	return ValidationError{Issues: []ValidationIssue{{Field: "placement", Message: message}}}
+	return ValidationError{
+		Issues:                []ValidationIssue{{Field: "placement", Message: message}},
+		PlacementAvailability: availability,
+	}
 }
 
 func isDuplicate(a, b LocalWorklog) bool {

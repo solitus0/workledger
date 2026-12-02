@@ -220,6 +220,15 @@ var schemaStatements = []string{
 		revision INTEGER NOT NULL
 	)`,
 	`INSERT OR IGNORE INTO domain_change_state(id, revision) VALUES(1, 0)`,
+	`CREATE TABLE IF NOT EXISTS day_schedule_overrides (
+		date TEXT PRIMARY KEY NOT NULL,
+		revision TEXT NOT NULL,
+		day_start TEXT,
+		day_end TEXT,
+		lunch TEXT,
+		quota_seconds INTEGER CHECK (quota_seconds >= 0),
+		CHECK (day_start IS NOT NULL OR day_end IS NOT NULL OR lunch IS NOT NULL OR quota_seconds IS NOT NULL)
+	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_worklogs_id ON worklogs(id)`,
 	`CREATE INDEX IF NOT EXISTS idx_worklogs_issue_started ON worklogs(issue_key, started_at_utc)`,
 	`CREATE INDEX IF NOT EXISTS idx_worklogs_started ON worklogs(started_at_utc)`,
@@ -288,6 +297,9 @@ var schemaStatements = []string{
 	`CREATE TRIGGER IF NOT EXISTS trg_presets_activity_insert AFTER INSERT ON worklog_presets BEGIN UPDATE domain_change_state SET revision = revision + 1 WHERE id = 1; END`,
 	`CREATE TRIGGER IF NOT EXISTS trg_presets_activity_update AFTER UPDATE ON worklog_presets BEGIN UPDATE domain_change_state SET revision = revision + 1 WHERE id = 1; END`,
 	`CREATE TRIGGER IF NOT EXISTS trg_presets_activity_delete AFTER DELETE ON worklog_presets BEGIN UPDATE domain_change_state SET revision = revision + 1 WHERE id = 1; END`,
+	`CREATE TRIGGER IF NOT EXISTS trg_day_schedule_insert AFTER INSERT ON day_schedule_overrides BEGIN UPDATE domain_change_state SET revision = revision + 1 WHERE id = 1; END`,
+	`CREATE TRIGGER IF NOT EXISTS trg_day_schedule_update AFTER UPDATE ON day_schedule_overrides BEGIN UPDATE domain_change_state SET revision = revision + 1 WHERE id = 1; END`,
+	`CREATE TRIGGER IF NOT EXISTS trg_day_schedule_delete AFTER DELETE ON day_schedule_overrides BEGIN UPDATE domain_change_state SET revision = revision + 1 WHERE id = 1; END`,
 	`CREATE TRIGGER IF NOT EXISTS trg_saved_plans_activity_insert AFTER INSERT ON saved_plans BEGIN UPDATE domain_change_state SET revision = revision + 1 WHERE id = 1; END`,
 	`CREATE TRIGGER IF NOT EXISTS trg_saved_plans_activity_update AFTER UPDATE ON saved_plans BEGIN UPDATE domain_change_state SET revision = revision + 1 WHERE id = 1; END`,
 	`CREATE TRIGGER IF NOT EXISTS trg_saved_plans_activity_delete AFTER DELETE ON saved_plans BEGIN UPDATE domain_change_state SET revision = revision + 1 WHERE id = 1; END`,
@@ -1272,6 +1284,17 @@ var requiredSchema = []tableRequirement{
 			{column: "revision", typ: "INTEGER", notNull: true},
 		},
 	},
+	{
+		table: "day_schedule_overrides",
+		columns: []columnRequirement{
+			{column: "date", typ: "TEXT", notNull: true},
+			{column: "revision", typ: "TEXT", notNull: true},
+			{column: "day_start", typ: "TEXT"},
+			{column: "day_end", typ: "TEXT"},
+			{column: "lunch", typ: "TEXT"},
+			{column: "quota_seconds", typ: "INTEGER"},
+		},
+	},
 }
 
 func (s *Store) validateSchemaCompatibility() error {
@@ -1328,6 +1351,7 @@ func (s *Store) validateSchemaCompatibility() error {
 	for _, name := range []string{
 		"trg_worklogs_minutes_insert", "trg_worklogs_minutes_update", "trg_presets_minutes_insert", "trg_presets_minutes_duration_update",
 		"trg_worklogs_assigned_issue_insert", "trg_worklogs_assigned_issue_update", "trg_metadata_issue_insert",
+		"trg_day_schedule_insert", "trg_day_schedule_update", "trg_day_schedule_delete",
 	} {
 		var count int
 		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name=?`, name).Scan(&count); err != nil {

@@ -603,7 +603,7 @@ func (a *app) newWorklogsCommand() *cobra.Command {
 
 	worklogsCmd.AddCommand(a.newWorklogsListCommand())
 	worklogsCmd.AddCommand(a.newWorklogsSearchCommand())
-	worklogsCmd.AddCommand(a.newWorklogsContextCommand())
+	worklogsCmd.AddCommand(a.newWorklogsContextCommand(), a.newWorklogsScheduleCommand())
 	worklogsCmd.AddCommand(a.newWorklogsShiftCommand())
 	worklogsCmd.AddCommand(a.newWorklogsApplyCommand())
 	worklogsCmd.AddCommand(a.newWorklogsAddCommand("add"), a.newWorklogsAddCommand("fit"), a.newWorklogsAddCommand("fill"), a.newWorklogsShowCommand())
@@ -3481,12 +3481,8 @@ func (a *app) renderContextJSON(raw worklogs.ContextInput, result worklogs.Conte
 			"timezone": result.Filters.Timezone,
 		},
 	}
-	if result.Filters.From != nil {
-		filters["effective"].(map[string]any)["from"] = result.Filters.From.In(location).Format(time.RFC3339)
-	}
-	if result.Filters.To != nil {
-		filters["effective"].(map[string]any)["to"] = result.Filters.To.In(location).Format(time.RFC3339)
-	}
+	addDateFiltersJSON(filters["effective"].(map[string]any), location,
+		result.Filters.From, result.Filters.To, result.Filters.DateQuerySpans())
 
 	planningIssues := make([]map[string]any, 0, len(result.Planning.Issues))
 	for _, item := range result.Planning.Issues {
@@ -3521,6 +3517,7 @@ func (a *app) renderContextJSON(raw worklogs.ContextInput, result worklogs.Conte
 		}
 		days = append(days, map[string]any{
 			"date":                day.Date,
+			"settings":            day.Settings,
 			"worklogs":            dayWorklogs,
 			"booked_seconds":      day.BookedSeconds,
 			"until_quota_seconds": day.UntilQuotaSeconds,
@@ -3529,23 +3526,9 @@ func (a *app) renderContextJSON(raw worklogs.ContextInput, result worklogs.Conte
 		})
 	}
 
-	settings := map[string]any{
-		"timezone":                    result.Settings.Timezone,
-		"day_start":                   result.Settings.DayStart,
-		"day_end":                     result.Settings.DayEnd,
-		"daily_minimum_quota_seconds": result.Settings.DailyMinimumQuotaSeconds,
-		"lunch":                       nil,
-	}
-	if result.Settings.Lunch != nil {
-		settings["lunch"] = map[string]any{
-			"start": result.Settings.Lunch.Start,
-			"end":   result.Settings.Lunch.End,
-		}
-	}
-
 	return a.writeJSON(map[string]any{
 		"filters":  filters,
-		"settings": settings,
+		"settings": result.Settings,
 		"planning": map[string]any{
 			"issue_order":              result.Planning.IssueOrder,
 			"issues":                   planningIssues,

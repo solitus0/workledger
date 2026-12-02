@@ -50,6 +50,7 @@ Placement rule:
 - [ ] NFR-019a: The `worklog_presets` table shall include `id`, `name`, `issue_key`, `start_time`, `duration_seconds`, `description`, `created_at`, `updated_at`, nullable `last_used_at`, and `revision`.
 - [ ] NFR-019b: SQLite shall define a unique index on `worklog_presets(name)` and an index supporting last-used and name ordering.
 - [ ] NFR-019c: SQLite shall reject preset inserts and duration updates whose duration is not a positive integer multiple of 60; recency-only updates shall preserve and accept retained second-precision preset durations, while applying those presets shall create minute-normalized worklogs.
+- [ ] NFR-019d: Explicit initialization shall add a SQLite table for date overrides, preserving existing records. Persist only dates with a saved field, track changes for TUI refresh, and compare the selected date’s revision before saving a TUI draft.
 - [ ] NFR-021: Additive storage shall define a unique index on `issue_metadata(issue_key)`.
 - [ ] NFR-022: Additive storage shall define an index on `issue_metadata(refreshed_at)`.
 - [ ] NFR-023: Additive storage shall define an index on `saved_plans(created_at)`.
@@ -244,8 +245,9 @@ Placement rule:
 - [ ] NFR-181: `worklogs context --lunch` and `--no-lunch` shall be mutually exclusive.
 - [ ] NFR-182: `worklogs context --lunch` shall define a positive interval.
 - [ ] NFR-183: `worklogs context --lunch` shall fit strictly inside the effective workday window.
-- [ ] NFR-183a: `worklogs context` effective lunch precedence shall be `--no-lunch`, then `--lunch`, then config `worklogs.daily_lunch`, then built-in fallback `12:00-12:45`.
-- [ ] NFR-183b: Config validation shall validate `worklogs.daily_lunch` format and positive interval and shall reject a configured lunch window that does not fit strictly inside the configured workday, but runtime `worklogs context` shall still recheck workday fit after combining flags and config.
+- [ ] NFR-183a: Saved schedule clocks shall use `HH:MM`. A custom lunch shall use `HH:MM-HH:MM` and fit strictly inside the effective day. A saved quota shall be a nonnegative whole number of seconds. For a dated schedule, every effective workday and lunch clock time shall identify exactly one instant in the configured timezone.
+- [ ] NFR-183b: Omit inherited lunch when any conflicting boundary comes from a date override and no conflicting boundary comes from an invocation flag. Explicit lunch intervals shall still require validation. Report the date and field when schedule-dependent planning encounters invalid settings. Keep TUI worklog browsing and the schedule editor available for repair.
+- [ ] NFR-183c: Schedule mutations shall reject setting and clearing the same field together, reject an empty patch, and commit all changes as one transaction. Placement submissions shall resolve the schedule again inside their write transaction.
 
 ## Conflict Validation
 - [ ] NFR-184: Duplicate detection shall evaluate active local worklogs before insert.
@@ -345,8 +347,8 @@ Placement rule:
 - [ ] NFR-261a: Context shall expose inward-rounded minute-aligned free slots and a whole-minute `planning.minimum_duration_seconds` satisfying the configured threshold, consistent with automatic placement.
 - [ ] NFR-261b: JSON planning context shall advertise metadata support in `planning.payload_features` while preserving the raw apply payload contract identifier.
 - [ ] NFR-262: `worklogs context` JSON `summary.booked_seconds` shall aggregate selected days after per-day proration of cross-midnight occupancy.
-- [ ] NFR-262a: Context occupancy shall be clipped at consecutive local-calendar midnight boundaries, including 23-hour and 25-hour daylight-saving dates, so daily slices and calendar-month totals neither omit nor double-count boundary time.
-- [ ] NFR-263: `worklogs context` JSON `summary.until_quota_seconds` shall aggregate selected days after per-day proration of cross-midnight occupancy as the sum of per-day deltas against `worklogs.daily_minimum_quota_seconds`.
+- [ ] NFR-262a: Context occupancy and automatic placement shall use the actual spans of each local calendar date, including 23-hour and 25-hour dates and dates split by a clock rollback across midnight. Booked time shall be counted on the date when it occurred. Placement shall not make a record cross into another date between spans.
+- [ ] NFR-263: `worklogs context` JSON `summary.until_quota_seconds` shall aggregate selected days after per-day proration of cross-midnight occupancy as the sum of deltas against the effective quota for each date.
 - [ ] NFR-264: `worklogs context` JSON `summary.collision_count` shall aggregate selected days after per-day proration of cross-midnight occupancy.
 - [ ] NFR-265: `worklogs shift --output json` dry-run items shall use preview fields for original and shifted timestamps.
 - [ ] NFR-266: `worklogs shift --output json` non-dry items shall use active worklog records.

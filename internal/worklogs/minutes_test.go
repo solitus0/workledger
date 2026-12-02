@@ -174,21 +174,20 @@ func TestMinuteBatchRestorationCollisionIsAtomic(t *testing.T) {
 
 func TestMinuteSlotsAndFillPreserveRoundedTotal(t *testing.T) {
 	date := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
-	window := workdayWindow{dayStartMinutes: 8 * 60, dayEndMinutes: 10 * 60}
+	hours := WorkdayHours{Start: date.Add(8 * time.Hour), End: date.Add(10 * time.Hour)}
 	active := []LocalWorklog{{StartedAtUTC: date.Add(8*time.Hour + 20*time.Minute + 46*time.Second), DurationSeconds: 15*60 + 28}}
-	occupied := []localInterval{{Start: active[0].StartedAtUTC, End: active[0].StartedAtUTC.Add(time.Duration(active[0].DurationSeconds) * time.Second)}}
-	slots := buildFreeSlots(date, time.UTC, window, occupied)
+	slots := AnalyzeDayIntervals(date, active).freeSlotsUntil(hours, hours.End)
 	if len(slots) != 2 || slots[0].DurationSeconds != 1200 || slots[1].Start.Format("15:04:05") != "08:37:00" {
 		t.Fatalf("inward slots = %#v", slots)
 	}
 	cfg := config.EffectiveConfig{Location: time.UTC, MinimumDurationSeconds: 901}
 	base := LocalWorklog{IssueKey: "APP-1", DurationSeconds: 30 * 60, Description: "fill"}
-	plan := buildFillPlanAcrossDates(cfg, []time.Time{date}, window, active, base, false)
+	plan := buildFillPlanAcrossDates(cfg, []ResolvedDaySchedule{{LocalDate: date, Hours: hours}}, active, base, false)
 	if len(plan) != 0 {
 		t.Fatalf("undersized total must be impossible: %#v", plan)
 	}
 	base.DurationSeconds = 40 * 60
-	plan = buildFillPlanAcrossDates(cfg, []time.Time{date}, window, active, base, false)
+	plan = buildFillPlanAcrossDates(cfg, []ResolvedDaySchedule{{LocalDate: date, Hours: hours}}, active, base, false)
 	if len(plan) != 2 || plan[0].DurationSeconds+plan[1].DurationSeconds != base.DurationSeconds {
 		t.Fatalf("fill = %#v", plan)
 	}
@@ -197,27 +196,22 @@ func TestMinuteSlotsAndFillPreserveRoundedTotal(t *testing.T) {
 			t.Fatalf("invalid fragment %#v", row)
 		}
 	}
-	if fit := buildFitPlanForDate(cfg, date, window, active, base, false); len(fit) != 1 || fit[0].StartedAtUTC.Format("15:04") != "08:37" {
+	if fit := buildFitPlanForDate(ResolvedDaySchedule{LocalDate: date, Hours: hours}, active, base, false); len(fit) != 1 || fit[0].StartedAtUTC.Format("15:04") != "08:37" {
 		t.Fatalf("fit = %#v", fit)
 	}
 }
 
 func TestMinutePlacementAroundLunchAndMidnight(t *testing.T) {
 	date := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
-	lunchStart, lunchEnd := 12*60, 12*60+45
-	window := workdayWindow{dayStartMinutes: 0, dayEndMinutes: 24 * 60, lunchStart: &lunchStart, lunchEnd: &lunchEnd}
+	hours := WorkdayHours{Start: date, End: date.AddDate(0, 0, 1), LunchStart: date.Add(12 * time.Hour), LunchEnd: date.Add(12*time.Hour + 45*time.Minute)}
 	active := []LocalWorklog{
 		{StartedAtUTC: date.Add(-15*time.Minute + 30*time.Second), DurationSeconds: 29*60 + 25},
 		{StartedAtUTC: date.Add(11*time.Hour + 59*time.Minute + 30*time.Second), DurationSeconds: 46},
 		{StartedAtUTC: date.Add(23*time.Hour + 44*time.Minute + 30*time.Second), DurationSeconds: 17*60 + 30},
 	}
-	occupied := make([]localInterval, 0, len(active))
-	for _, row := range active {
-		occupied = append(occupied, localInterval{Start: row.StartedAtUTC, End: row.StartedAtUTC.Add(time.Duration(row.DurationSeconds) * time.Second)})
-	}
 	cfg := config.EffectiveConfig{Location: time.UTC, MinimumDurationSeconds: 901}
-	contextSlots := buildFreeSlots(date, time.UTC, window, occupied)
-	placementSlots := buildAddPlacementFreeSlots(cfg, date, window, active, false)
+	contextSlots := AnalyzeDayIntervals(date, active).freeSlotsUntil(hours, hours.End)
+	placementSlots := buildAddPlacementFreeSlots(ResolvedDaySchedule{LocalDate: date, Hours: hours}, active, false)
 	if len(contextSlots) != 2 || len(placementSlots) != 2 {
 		t.Fatalf("slots=%#v / %#v", contextSlots, placementSlots)
 	}
@@ -226,7 +220,7 @@ func TestMinutePlacementAroundLunchAndMidnight(t *testing.T) {
 			t.Fatalf("slot=%#v / %#v", contextSlots[i], placementSlots[i])
 		}
 	}
-	plan := buildFillPlanAcrossDates(cfg, []time.Time{date}, window, active, LocalWorklog{IssueKey: "APP-1", DurationSeconds: 12 * 3600, Description: "fill"}, false)
+	plan := buildFillPlanAcrossDates(cfg, []ResolvedDaySchedule{{LocalDate: date, Hours: hours}}, active, LocalWorklog{IssueKey: "APP-1", DurationSeconds: 12 * 3600, Description: "fill"}, false)
 	if len(plan) != 2 || plan[0].DurationSeconds+plan[1].DurationSeconds != 12*3600 || plan[1].DurationSeconds != 960 || plan[1].StartedAtUTC.Format("15:04") != "12:45" {
 		t.Fatalf("fill=%#v", plan)
 	}

@@ -299,19 +299,24 @@ Placement rule:
 - [ ] FUNC-205: `workledger worklogs context` shall reuse date-window selectors.
 - [ ] FUNC-206: `workledger worklogs context` shall reuse repeated planning issue selectors.
 - [ ] FUNC-207: `workledger worklogs context` shall support optional workday-analysis inputs `--day-start`, `--day-end`, `--lunch`, and `--no-lunch`.
-- [ ] FUNC-207aa: `workledger worklogs context` shall resolve effective day-start precedence as `--day-start`, then config `worklogs.day_start`, then built-in fallback `08:00`, and effective day-end precedence as `--day-end`, then config `worklogs.day_end`, then built-in fallback `17:00`.
-- [ ] FUNC-207a: `workledger worklogs context` shall resolve effective lunch in this order: `--no-lunch`, `--lunch`, config `worklogs.daily_lunch`, then built-in fallback `12:00-12:45`.
+- [ ] FUNC-207a: Context and automatic placement shall resolve each selected date’s workday settings in this order: explicit invocation flags, saved date overrides, YAML defaults, built-in defaults.
 - [ ] FUNC-208: `workledger worklogs context` shall return one first-class planning snapshot for the selected scope.
 - [ ] FUNC-209: `workledger worklogs context` shall structure the planning snapshot per selected local day.
-- [ ] FUNC-210: `workledger worklogs context` shall include empty selected days when no worklogs exist for those days.
+- [ ] FUNC-210: `workledger worklogs context` shall include days with no worklogs. Date windows shall skip dates that did not occur in the effective timezone, including at either range endpoint, and reject windows with no existing dates.
 - [ ] FUNC-211: `workledger worklogs context` shall support `table` output.
 - [ ] FUNC-212: `workledger worklogs context` shall support `json` output.
-- [ ] FUNC-213: `workledger worklogs context` JSON output shall include `filters`, `summary`, `settings`, `planning`, and `days`.
+- [ ] FUNC-213: `workledger worklogs context` JSON output shall include `filters`, `summary`, `settings`, `planning`, and `days`. Top-level `settings` describes invocation-wide defaults. Each day shall expose its resolved `settings`.
 - [ ] FUNC-214: Each `workledger worklogs context` day shall include active local worklogs already present for that day.
 - [ ] FUNC-215: Each `workledger worklogs context` day shall include total booked duration for that day.
-- [ ] FUNC-216: Each `workledger worklogs context` day shall include free slots inside the configured workday.
+- [ ] FUNC-216: Each `workledger worklogs context` day shall include free slots inside the effective workday.
 - [ ] FUNC-217: Each `workledger worklogs context` day shall include collisions already present in local state for that day.
-- [ ] FUNC-218: `workledger worklogs context` table output shall render one row per selected day and include the per-day delta until the configured `worklogs.daily_minimum_quota_seconds`.
+- [ ] FUNC-218: `workledger worklogs context` table output shall render one row per selected day and include the delta against that date’s effective quota.
+
+## Daily schedules
+- [ ] FUNC-218a: CLI and TUI shall share one saved override per local calendar date. Day start, day end, lunch, and quota may independently inherit YAML defaults. Lunch may also reserve a custom interval or explicitly reserve no time.
+- [ ] FUNC-218b: `workledger worklogs schedule show --date YYYY-MM-DD` shall report saved overrides, defaults, effective settings, and validation issues in table or JSON format.
+- [ ] FUNC-218c: `workledger worklogs schedule set --date YYYY-MM-DD` shall atomically set or clear any combination of fields through `--day-start`, `--day-end`, `--lunch`, `--no-lunch`, `--quota`, and their corresponding `--clear-*` flags. Clearing the last override shall restore inheritance even if the inherited clocks are invalid on that date. The command shall return the same schedule data and validation issues as show.
+- [ ] FUNC-218d: A saved quota of zero shall mean the target is met with no work logged. Worklogs on that date shall count as overtime. A quota shall measure booked effort without acting as an automatic placement cap.
 
 ## Issues
 - [ ] FUNC-219: `workledger issues list` shall read durable issues with effective optional metadata and lifetime active local budgets from SQLite only; without time selectors it shall include every local issue, including key-only and unused issues.
@@ -596,4 +601,4 @@ Placement rule:
 - [ ] FUNC-303ze: TUI apply and retry completion, failure, or cancellation shall open dismissible, scrollable result details with actual execution counts, per-adapter outcomes, full scope errors, and warnings, preserving partial results and selected-plan review across activity completion and plan reloads. Reconcile failures and saved partial inspection failures shall expose their actual errors in result details. Activity shall classify all-failed execution as failed and mixed completed execution as partial without repeating outcomes in the action bar.
 
 ## Out of Scope
-- [ ] FUNC-304: TUI Totals, a standalone cross-date worklog results view or remote worklog search, multi-day automatic placement, custom workday overrides, batch shift, arbitrary filtered batch delete or restore beyond Week-mode selected-day operations, payload apply, recurring preset schedules, and preset import or export shall remain deferred.
+- [ ] FUNC-304: TUI Totals, a standalone cross-date worklog results view or remote worklog search, multi-day automatic placement, batch shift, arbitrary filtered batch delete or restore beyond Week-mode selected-day operations, payload apply, recurring preset schedules, and preset import or export shall remain deferred.

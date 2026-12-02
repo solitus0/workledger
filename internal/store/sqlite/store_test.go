@@ -246,7 +246,7 @@ func TestChangeTrackerConcurrentPollReportsCommitOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tracker.Close()
-	if _, err := store.DB().Exec(`INSERT INTO worklogs(id, issue_key, started_at_utc, duration_seconds, description, created_at, updated_at) VALUES('local', '', '2026-09-01T10:00:00Z', 1800, 'Fixture', '2026-09-01T10:00:00Z', '2026-09-01T10:00:00Z')`); err != nil {
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO day_schedule_overrides(date, revision, day_start) VALUES('2026-09-06', 'schedule', '10:00')`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -267,6 +267,100 @@ func TestChangeTrackerConcurrentPollReportsCommitOnce(t *testing.T) {
 	first, second := <-results, <-results
 	if first.err != nil || second.err != nil || first.changed == second.changed {
 		t.Fatalf("one commit must advance the shared tracker once: %+v, %+v", first, second)
+	}
+}
+
+func TestExternalChangeTrackerPreservesInterleavedRevisions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "worklogs.db")
+	store, _, err := Bootstrap(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	other, err := OpenExisting(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	ctx := t.Context()
+	tracker, err := store.NewExternalChangeTracker(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+
+	const insert = `INSERT INTO day_schedule_overrides(date, revision, day_start) VALUES(?, 'schedule', '10:00')`
+	local := func(dates ...string) {
+		t.Helper()
+		if err := store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+			for _, date := range dates {
+				if _, err := conn.ExecContext(ctx, insert, date); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertPoll := func(want bool) {
+		t.Helper()
+		if changed, err := tracker.Poll(ctx); changed != want || err != nil {
+			t.Fatalf("external change = %v, want %v, err = %v", changed, want, err)
+		}
+	}
+	local("2026-09-01", "2026-09-02")
+	if _, err := other.ExecDomainWrite(ctx, insert, "2026-09-03"); err != nil {
+		t.Fatal(err)
+	}
+	local("2026-09-04")
+	assertPoll(true)
+	local("2026-09-05", "2026-09-06")
+	assertPoll(false)
+}
+
+func TestExternalChangeTrackerPollDuringLocalWrite(t *testing.T) {
+	store, _, err := Bootstrap(filepath.Join(t.TempDir(), "worklogs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := t.Context()
+	tracker, err := store.NewExternalChangeTracker(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+
+	written, commit := make(chan error, 1), make(chan struct{})
+	finished := make(chan error, 1)
+	go func() {
+		finished <- store.WithImmediateTransaction(ctx, func(conn *sql.Conn) error {
+			_, err := conn.ExecContext(ctx, `INSERT INTO day_schedule_overrides(date, revision, day_start) VALUES('2026-09-06', 'schedule', '10:00')`)
+			written <- err
+			<-commit
+			return err
+		})
+	}()
+	select {
+	case err = <-written:
+	case err = <-finished:
+		t.Fatalf("local write did not start: %v", err)
+	}
+	var before bool
+	var pollErr error
+	if err == nil {
+		before, pollErr = tracker.Poll(ctx)
+	}
+	close(commit)
+	if commitErr := <-finished; commitErr != nil {
+		t.Fatal(commitErr)
+	}
+	if before || pollErr != nil {
+		t.Fatalf("poll detected an uncommitted local write: changed=%v err=%v", before, pollErr)
+	}
+	if after, err := tracker.Poll(ctx); after || err != nil {
+		t.Fatalf("poll classified a committed local write as external: changed=%v err=%v", after, err)
 	}
 }
 

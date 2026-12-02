@@ -29,6 +29,16 @@ For split date filters, JSON reports the exact ranges in `filters.effective.date
 
 Local start timestamps use those date forms followed by `THH:MM`, for example `2026-11-03T09:00`, `todayT09:00`, or `monT09:00`. Weekdays resolve within the current local week. `--started-utc` uses RFC3339 UTC, such as `2026-11-03T07:00:00Z`.
 
+## Daily schedules
+
+`worklogs schedule show` and `worklogs schedule set` take a literal local `--date YYYY-MM-DD`. The [daily workflow](usage.md#override-a-daily-schedule) shows setting, clearing, and inheritance. Run `workledger init` after upgrading if status reports outdated storage.
+
+In schedule JSON, `overrides` represents inheritance as `null`, explicit no lunch as `"none"`, a custom lunch as `"HH:MM-HH:MM"`, and quota in whole seconds. A read can return saved inputs and `issues` together if a configuration change makes the schedule invalid. On a clock-change date, each effective start, end, and lunch time must exist exactly once in the configured timezone.
+
+`--clear-all` removes the saved override even when the inherited clocks are invalid on that date. The result still reports any inherited validation issues.
+
+`worklogs context --json` exposes the command-wide defaults in `settings` and each date’s resolved values in `days[*].settings`. The per-day free slots and quota deltas use those resolved values. Explicit `--day-start`, `--day-end`, `--lunch`, and `--no-lunch` flags take precedence for that invocation of Context or automatic placement. If a date in the selected window has an invalid schedule, the command reports the date and field so you can repair it with `schedule set`.
+
 ## Batch worklogs
 
 `worklogs apply` accepts a JSON object with an `adds` array. Supply exactly one of `started_at` or `started_at_utc` per entry:

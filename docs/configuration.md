@@ -35,7 +35,7 @@ worklogs:
   daily_lunch: "12:00-12:45"
 ```
 
-Set `local_timezone` to an IANA timezone if you need an override for the system timezone. The quota informs context and daily remaining time. Workday boundaries and lunch guide automatic placement. See [placement rules](usage.md#place-work-into-free-time) for the distinction between fitting an interval and allowing a late start.
+Set `local_timezone` to an IANA timezone if you need an override for the system timezone. The quota informs context and daily remaining time. Workday boundaries and lunch guide automatic placement. Save [date-specific overrides](usage.md#override-a-daily-schedule) from the CLI or TUI. See [placement rules](usage.md#place-work-into-free-time) for the distinction between fitting an interval and allowing a late start.
 
 Set `storage.sqlite_path` to move storage deliberately. Keep the database and its parent directory writable; SQLite also needs access for WAL and sidecar files. Back up the database before moving or replacing it.
 

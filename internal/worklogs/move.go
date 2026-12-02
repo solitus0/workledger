@@ -15,13 +15,17 @@ import (
 type MovePreview struct {
 	Source    LocalWorklog
 	Positions []time.Time
-	Bookings  []LocalWorklog
-	Settings  ContextSettings
+	Day       PlacementDay
 }
 
 // PreviewMove accepts revision zero only for an explicit refresh of the source.
 func (s *Service) PreviewMove(ctx context.Context, cfg config.EffectiveConfig, id string, revision int64) (MovePreview, error) {
-	return s.previewMove(ctx, cfg, id, revision, s.store.DB())
+	snapshot, err := s.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return MovePreview{}, err
+	}
+	defer snapshot.Rollback()
+	return s.previewMove(ctx, cfg, id, revision, snapshot)
 }
 
 func (s *Service) previewMove(ctx context.Context, cfg config.EffectiveConfig, id string, revision int64, queryer worklogQueryer) (MovePreview, error) {
@@ -39,28 +43,32 @@ func (s *Service) previewMove(ctx context.Context, cfg config.EffectiveConfig, i
 	if base.DurationSeconds != source.DurationSeconds {
 		return MovePreview{}, ValidationError{Issues: []ValidationIssue{{Field: "duration", Message: "edit the worklog duration to whole minutes before moving"}}}
 	}
-	window, err := normalizeWorkdayWindow(cfg, ContextInput{})
+	date := CivilDate(source.StartedAtUTC.In(cfg.Location))
+	schedule, err := loadScheduledRange(ctx, queryer, cfg, date, date, scheduleFlags{}, false)
 	if err != nil {
 		return MovePreview{}, err
 	}
-	day := source.StartedAtUTC.In(cfg.Location)
-	day = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, cfg.Location)
-	active, err := s.listActiveOverlappingWithQueryer(ctx, day.UTC(), day.AddDate(0, 0, 1).UTC(), queryer)
+	scheduled := schedule.days[0]
+	day := scheduled.LocalDate
+	hours := scheduled.Hours
+	spans := LocalDateSpans(date, date, cfg.Location)
+	active, err := listActiveOverlappingSpans(ctx, spans, queryer)
 	if err != nil {
 		return MovePreview{}, err
 	}
-	result := MovePreview{Source: source, Settings: ContextSettings{Timezone: cfg.Location.String(), DayStart: window.dayStart, DayEnd: window.dayEnd, Lunch: window.lunch}}
 	duration := time.Duration(source.DurationSeconds) * time.Second
-	anchors := []time.Time{applyClock(day, cfg.Location, window.dayStartMinutes), applyClock(day, cfg.Location, window.dayEndMinutes).Add(-duration)}
-	for _, item := range active {
-		if item.ID == id {
-			continue
-		}
-		result.Bookings = append(result.Bookings, item)
+	anchors := []time.Time{hours.Start, hours.End.Add(-duration)}
+	active = slices.DeleteFunc(active, func(item LocalWorklog) bool { return item.ID == id })
+	analysis := AnalyzeDayIntervals(day, active)
+	result := MovePreview{Source: source, Day: PlacementDay{
+		ResolvedDaySchedule: scheduled,
+		Bookings:            analysis.overlappingWorklogs(active),
+		BookedSeconds:       analysis.BookedSeconds(),
+	}}
+	for _, item := range result.Day.Bookings {
 		anchors = append(anchors, item.StartedAtUTC.Add(-duration), worklogEnd(item))
 	}
-	analysis := AnalyzeDayIntervals(day, result.Bookings)
-	slots := buildFreeSlots(day, cfg.Location, window, analysis.intervals)
+	slots := analysis.freeSlotsUntil(hours, hours.End)
 	for _, anchor := range anchors {
 		start := anchor.UTC()
 		if !start.Equal(start.Round(time.Minute)) {
