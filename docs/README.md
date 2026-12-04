@@ -17,6 +17,6 @@ Workledger is an agent-friendly CLI for local worklogs, daily planning, and revi
 
 ## Development and maintenance
 
-[Development](development.md) covers the code layout, checks, and maintenance workflow. [Media and branding](media.md) describes the Ledger W assets and reproducible screenshots.
+[Development](development.md) covers the code layout, checks, and maintenance workflow. [Media and branding](media.md) describes the Ledger W assets and reproducible screenshots. The [glossary](../GLOSSARY.md) defines Workledger’s domain terms.
 
 The [functional](../specs/functional.md) and [non-functional](../specs/non-functional.md) requirements own the product contract. User guides explain how to accomplish tasks; command-specific `--help` owns the discoverable command and flag surface. Update affected sources together when behavior changes.
