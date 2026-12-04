@@ -7,6 +7,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-04
+
 ### Added
 - Daily schedule overrides for workday start, end, lunch, and quota. Use `worklogs schedule show` or `worklogs schedule set` with `--date YYYY-MM-DD`, or press `s` in TUI Worklogs Day, Week, or Month. Each field can inherit its default independently. See [daily schedules](docs/usage.md#override-a-daily-schedule).
 - `--json`, `--plain`, and `--preview`, structured command help, generated man pages, and PowerShell completion.
